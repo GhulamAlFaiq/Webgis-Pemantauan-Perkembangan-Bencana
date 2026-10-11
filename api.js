@@ -21,6 +21,14 @@
      - Overpass: titik berdekatan digabung, viewport terlalu luas
        diganti pencarian radius dari titik tengah
      - Request lama dibatalkan jika layer dinyalakan/dimatikan cepat
+
+   Perbaikan faskes (Overpass) — banyak titik bencana:
+     - Faskes TIDAK PERNAH lagi digambar di luar buffer: mode "tampilan peta" hanya
+       dipakai jika benar-benar tidak ada titik bencana
+     - Respons Overpass berisi "remark: runtime error/timed out" ditolak (tidak di-cache)
+     - Query dipecah per OVERPASS_POINTS_PER_QUERY titik, paralel terbatas, retry 1x;
+       titik yang gagal ditandai lingkaran abu-abu (bukan dianggap "tanpa faskes")
+     - Titik berdekatan digabung berdasarkan jarak sebenarnya (SHELTER_MERGE_DISTANCE_KM)
    ========================================================= */
 
 (function () {
@@ -421,8 +429,14 @@
     "https://overpass-api.de/api/interpreter",
   ];
 
-  const OVERPASS_REQUEST_TIMEOUT_MS = 20000; // batas tiap mirror
+  const OVERPASS_SERVER_TIMEOUT_S = 20; // batas eksekusi query di server Overpass
+  const OVERPASS_REQUEST_TIMEOUT_MS = 25000; // batas tiap mirror di sisi browser (harus > timeout server)
   const OVERPASS_STAGGER_MS = 2000; // mirror berikutnya dimulai jika yang sebelumnya belum menjawab
+  const OVERPASS_POINTS_PER_QUERY = 4; // titik bencana per query: query kecil lebih tahan timeout/rate-limit
+  const OVERPASS_CONCURRENCY = 2; // jumlah query paralel (jangan membanjiri server Overpass publik)
+  const OVERPASS_CHUNK_RETRIES = 1; // ulangi satu kali query yang gagal total
+  const OVERPASS_RETRY_DELAY_MS = 1500;
+  const SHELTER_MERGE_DISTANCE_KM = 1; // titik bencana lebih dekat dari ini dianggap satu titik
   const SHELTER_RADIUS_STEPS_KM = [5, 8, 10, 15]; // tahapan buffer: dicoba berurutan sampai ada faskes
   const SHELTER_BASE_RADIUS_M = SHELTER_RADIUS_STEPS_KM[0] * 1000; // lingkaran awal di peta
   const SHELTER_FIRST_QUERY_RADIUS_M = 8000; // query tahap 1 (semua titik) cukup sampai tahapan 8 km
@@ -492,23 +506,27 @@
       (point) => !EARTHQUAKE_EXCLUDED_TYPES.includes(point.type)
     );
 
-    nonEarthquakePoints.sort((a, b) => {
-      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : -Infinity;
-      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : -Infinity;
-      return bTime - aTime;
-    });
+    const timeOf = (point) => {
+      const t = point.createdAt ? new Date(point.createdAt).getTime() : NaN;
+      return Number.isNaN(t) ? -Infinity : t;
+    };
+    nonEarthquakePoints.sort((a, b) => timeOf(b) - timeOf(a) || 0); // terbaru dulu (|| 0 menangani -Infinity - -Infinity)
 
-    /* Gabungkan titik yang berdekatan (~1 km) agar query Overpass lebih ringan */
-    const seen = new Set();
+    /* Gabungkan titik yang berdekatan berdasarkan JARAK SEBENARNYA (bukan sel grid),
+       sehingga hasilnya konsisten di mana pun posisi titik. Titik yang lebih baru dipertahankan. */
     const unique = [];
     nonEarthquakePoints.forEach((point) => {
-      const key = `${point.lat.toFixed(2)},${point.lng.toFixed(2)}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      unique.push(point);
+      if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return;
+      const isDuplicate = unique.some(
+        (kept) => getDistanceInKm(kept.lat, kept.lng, point.lat, point.lng) < SHELTER_MERGE_DISTANCE_KM
+      );
+      if (!isDuplicate) unique.push(point);
     });
 
-    return unique.slice(0, MAX_BUFFER_POINTS);
+    return {
+      points: unique.slice(0, MAX_BUFFER_POINTS),
+      overflowCount: Math.max(0, unique.length - MAX_BUFFER_POINTS),
+    };
   }
 
   /* Query faskes di sekitar kumpulan titik pada radius tertentu (meter).
@@ -518,7 +536,7 @@
       (point) =>
         `nwr["amenity"~"${SHELTER_AMENITY_REGEX}"](around:${radiusM},${point.lat.toFixed(4)},${point.lng.toFixed(4)});`
     );
-    return `[out:json][timeout:25];(${aroundQueries.join("")});out tags center;`;
+    return `[out:json][timeout:${OVERPASS_SERVER_TIMEOUT_S}];(${aroundQueries.join("")});out tags center;`;
   }
 
   function buildViewportOverpassQuery(map) {
@@ -529,7 +547,7 @@
     /* Peta terlalu luas (misalnya zoom satu provinsi): batasi ke radius dari titik tengah */
     if (latSpan > MAX_VIEWPORT_SPAN_DEG || lngSpan > MAX_VIEWPORT_SPAN_DEG) {
       const c = map.getCenter();
-      return `[out:json][timeout:25];nwr["amenity"~"${SHELTER_AMENITY_REGEX}"](around:${VIEWPORT_FALLBACK_RADIUS_M},${c.lat.toFixed(3)},${c.lng.toFixed(3)});out tags center;`;
+      return `[out:json][timeout:${OVERPASS_SERVER_TIMEOUT_S}];nwr["amenity"~"${SHELTER_AMENITY_REGEX}"](around:${VIEWPORT_FALLBACK_RADIUS_M},${c.lat.toFixed(3)},${c.lng.toFixed(3)});out tags center;`;
     }
 
     const bbox = [
@@ -538,7 +556,7 @@
       bounds.getNorth().toFixed(3),
       bounds.getEast().toFixed(3),
     ].join(",");
-    return `[out:json][timeout:25];nwr["amenity"~"${SHELTER_AMENITY_REGEX}"](${bbox});out tags center;`;
+    return `[out:json][timeout:${OVERPASS_SERVER_TIMEOUT_S}];nwr["amenity"~"${SHELTER_AMENITY_REGEX}"](${bbox});out tags center;`;
   }
 
   /* Pangkas respons: hanya data yang dipakai (hemat memori & ruang cache) */
@@ -601,6 +619,11 @@
             return response.json();
           })
           .then((json) => {
+            /* Overpass bisa membalas HTTP 200 dengan "remark: runtime error ..." (timeout / kehabisan
+               memori) dan elements kosong/parsial. Itu BUKAN hasil valid: jangan di-cache, coba mirror lain. */
+            if (json && typeof json.remark === "string" && /runtime error|timed out|out of memory/i.test(json.remark)) {
+              throw new Error("Overpass: " + json.remark);
+            }
             if (!json || !Array.isArray(json.elements)) throw new Error("Respons tidak valid");
             finish(resolve, { elements: slimElements(json.elements) });
           })
@@ -654,6 +677,68 @@
 
     overpassInflight.set(cacheKey, promise);
     return promise;
+  }
+
+  function chunkArray(items, size) {
+    const chunks = [];
+    for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
+    return chunks;
+  }
+
+  /* Jalankan worker untuk setiap item dengan batas paralelisme; worker tidak boleh melempar error */
+  async function mapWithConcurrency(items, limit, worker) {
+    const results = new Array(items.length);
+    let next = 0;
+    async function lane() {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await worker(items[index], index);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+    return results;
+  }
+
+  /* Ambil faskes untuk sekumpulan titik, dipecah menjadi query kecil (OVERPASS_POINTS_PER_QUERY titik).
+     Kegagalan satu query tidak menggagalkan yang lain: titik pada query gagal dilaporkan di failedPoints,
+     BUKAN dianggap "tidak punya faskes". */
+  async function fetchShelterElements(points, radiusM, isStale) {
+    const chunks = chunkArray(points, OVERPASS_POINTS_PER_QUERY);
+
+    const results = await mapWithConcurrency(chunks, OVERPASS_CONCURRENCY, async (chunk) => {
+      const query = buildBufferOverpassQuery(chunk, radiusM);
+      for (let attempt = 0; attempt <= OVERPASS_CHUNK_RETRIES; attempt++) {
+        if (isStale()) break;
+        try {
+          const payload = await fetchOverpass(query);
+          return { chunk, ok: true, elements: Array.isArray(payload.elements) ? payload.elements : [] };
+        } catch (err) {
+          console.warn(`Query faskes (${chunk.length} titik) gagal, percobaan ${attempt + 1}:`, err.message);
+          if (attempt < OVERPASS_CHUNK_RETRIES) await sleep(OVERPASS_RETRY_DELAY_MS);
+        }
+      }
+      return { chunk, ok: false, elements: [] };
+    });
+
+    const output = { elements: [], okPoints: [], failedPoints: [] };
+    results.forEach((result) => {
+      if (result.ok) {
+        output.okPoints.push(...result.chunk);
+        output.elements.push(...result.elements); // duplikat antar-query dibuang di renderShelterElements
+      } else {
+        output.failedPoints.push(...result.chunk);
+      }
+    });
+    return output;
+  }
+
+  /* Tandai lingkaran titik yang datanya gagal dimuat (abu-abu) supaya tidak tampak "aman/kosong" */
+  function markCirclesFailed(points) {
+    points.forEach((pt) => {
+      if (pt.circle && typeof pt.circle.setStyle === "function") {
+        pt.circle.setStyle({ color: "#9e9e9e", dashArray: "2, 6", fillOpacity: 0.03 });
+      }
+    });
   }
 
   function shelterIcon() {
@@ -857,8 +942,11 @@
     shelterLayerGroup.addTo(map);
 
     const notify = typeof window.showToast === "function" ? window.showToast : null;
-    const points = getActiveNonEarthquakeDisasterPoints();
+    const { points, overflowCount } = getActiveNonEarthquakeDisasterPoints();
 
+    /* Mode tampilan peta HANYA dipakai jika memang tidak ada titik bencana.
+       Jika ada titik bencana tetapi Overpass gagal, jangan menampilkan faskes sembarang
+       di luar buffer: lebih baik kosong + pesan error daripada menyesatkan. */
     if (points.length === 0) {
       if (notify) notify("Tidak ada bencana aktif — menampilkan faskes pada tampilan peta.");
       await loadShelterViewportFallback(map, notify, isStale);
@@ -878,46 +966,60 @@
 
     const perPoint = getSheltersPerPoint(points.length);
     const maxKm = SHELTER_MAX_RADIUS_M / 1000;
+    const failedPoints = [];
+    let emptyCount = 0;
 
     try {
-      /* Tahap 1: semua titik, data sampai 8 km -> tahapan 5 dan 8 km */
-      const payload = await fetchOverpass(buildBufferOverpassQuery(points, SHELTER_FIRST_QUERY_RADIUS_M));
+      /* Tahap 1: semua titik, data sampai 8 km -> tahapan 5 dan 8 km (query dipecah per beberapa titik) */
+      const stage1 = await fetchShelterElements(points, SHELTER_FIRST_QUERY_RADIUS_M, isStale);
       if (isStale()) return;
+      failedPoints.push(...stage1.failedPoints);
 
-      const elements = Array.isArray(payload.elements) ? payload.elements : [];
-      const first = renderShelterElements(elements, points, perPoint, SHELTER_FIRST_QUERY_RADIUS_M / 1000);
-      let renderedTotal = first.renderedCount;
-      let emptyCount = 0;
+      if (stage1.okPoints.length === 0) {
+        markCirclesFailed(failedPoints);
+        setStatus("error", "Gagal memuat titik evakuasi/faskes (Overpass API)");
+        if (notify) notify("Gagal memuat data faskes. Coba lagi nanti.");
+        return;
+      }
+
+      const first = renderShelterElements(
+        stage1.elements,
+        stage1.okPoints,
+        perPoint,
+        SHELTER_FIRST_QUERY_RADIUS_M / 1000
+      );
 
       /* Tahap 2: hanya titik yang masih kosong, data sampai 15 km -> tahapan 10 dan 15 km */
       if (first.emptyPoints.length > 0) {
-        try {
-          const widePayload = await fetchOverpass(
-            buildBufferOverpassQuery(first.emptyPoints, SHELTER_MAX_RADIUS_M)
-          );
-          if (isStale()) return;
+        const stage2 = await fetchShelterElements(first.emptyPoints, SHELTER_MAX_RADIUS_M, isStale);
+        if (isStale()) return;
+        failedPoints.push(...stage2.failedPoints);
 
-          const wideElements = Array.isArray(widePayload.elements) ? widePayload.elements : [];
-          const wide = renderShelterElements(wideElements, first.emptyPoints, perPoint, maxKm);
-          renderedTotal += wide.renderedCount;
+        if (stage2.okPoints.length > 0) {
+          const wide = renderShelterElements(stage2.elements, stage2.okPoints, perPoint, maxKm);
           emptyCount = wide.emptyCount;
-        } catch (wideError) {
-          console.warn("Pencarian faskes tahap 10/15 km gagal:", wideError);
-          emptyCount = first.emptyPoints.length;
         }
       }
 
-      if (emptyCount > 0 && notify) {
-        notify(`${emptyCount} dari ${points.length} titik tidak punya faskes dalam ${maxKm} km.`);
-      }
+      markCirclesFailed(failedPoints);
 
-      if (renderedTotal === 0) {
-        await loadShelterViewportFallback(map, notify, isStale);
+      const notes = [];
+      if (failedPoints.length > 0) {
+        notes.push(`${failedPoints.length} titik gagal dimuat faskenya (lingkaran abu-abu), coba lagi nanti`);
       }
+      if (emptyCount > 0) {
+        notes.push(`${emptyCount} dari ${points.length} titik tidak punya faskes dalam ${maxKm} km`);
+      }
+      if (overflowCount > 0) {
+        notes.push(`${overflowCount} titik bencana terlama tidak diproses (maks. ${MAX_BUFFER_POINTS} titik)`);
+      }
+      if (notes.length > 0 && notify) notify(notes.join(" · ") + ".");
     } catch (error) {
       if (isStale()) return;
       console.error("Gagal memuat data faskes Overpass:", error);
-      await loadShelterViewportFallback(map, notify, isStale);
+      markCirclesFailed(points);
+      setStatus("error", "Gagal memuat titik evakuasi/faskes (Overpass API)");
+      if (notify) notify("Gagal memuat data faskes. Coba lagi nanti.");
     }
   };
 
