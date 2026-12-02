@@ -1,343 +1,314 @@
 /* =========================================================
-   WebGIS Pemantauan Bencana — Autentikasi (Login / Daftar)
+   WebGIS Pemantauan Bencana — Autentikasi (Supabase Auth)
+   Login / Daftar / Lupa Sandi / Buat Sandi Baru
    ========================================================= */
 
 (function () {
-  /* ---------- Supabase configuration ---------- */
-  const SUPABASE_URL = "https://vxynzouszcgnvrjyzivy.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_EtvBeDvLiJmQt537qLQGOw_jv-xHiNA";
-  const USERS_TABLE = "app_users";
-  const USERS_ENDPOINT = `${SUPABASE_URL}/rest/v1/${USERS_TABLE}`;
-
   const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,30}$/;
-  const MIN_PASSWORD_LENGTH = 6;
-  const ADMIN_SECRET_KEY = "ADMIN2026"; // Kode rahasia pendaftaran Admin
+  const MIN_PASSWORD_LENGTH = 8;
 
-  /* ---------- DOM references ---------- */
-  const openBtn = document.getElementById("authOpenBtn");
-  const userBox = document.getElementById("authUser");
-  const usernameEl = document.getElementById("authUsername");
-  const logoutBtn = document.getElementById("logoutBtn");
+  const $ = (id) => document.getElementById(id);
 
-  const modal = document.getElementById("authModal");
-  const closeBtn = document.getElementById("authModalClose");
-  const messageEl = document.getElementById("authMessage");
+  const openBtn = $("authOpenBtn");
+  const userBox = $("authUser");
+  const usernameEl = $("authUsername");
+  const logoutBtn = $("logoutBtn");
+  const modal = $("authModal");
+  const closeBtn = $("authModalClose");
+  const messageEl = $("authMessage");
+  const tabList = $("authTabs");
   const tabButtons = document.querySelectorAll("[data-auth-tab]");
 
-  const loginForm = document.getElementById("loginForm");
-  const signupForm = document.getElementById("signupForm");
-  const loginSubmitBtn = document.getElementById("loginSubmitBtn");
-  const signupSubmitBtn = document.getElementById("signupSubmitBtn");
+  const forms = {
+    login: $("loginForm"),
+    signup: $("signupForm"),
+    forgot: $("forgotForm"),
+    reset: $("resetForm"),
+  };
 
-  /* ---------- Small helpers ---------- */
+  let currentUser = null; // { id, email, username, role }
+  let recoveryMode = !!(window.authRedirect && window.authRedirect.isRecovery);
+
   function notify(message) {
     if (typeof window.showToast === "function") window.showToast(message);
   }
 
-  function supabaseHeaders(extra) {
-    return Object.assign(
-      {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
-        "Content-Type": "application/json",
-      },
-      extra || {}
-    );
+  /* Alamat halaman ini tanpa query/hash: tujuan link dari email */
+  function redirectUrl() {
+    return window.location.origin + window.location.pathname;
   }
 
-  function storageGet(key) {
-    try {
-      return sessionStorage.getItem(key);
-    } catch (e) {
-      return null;
+  /* ---------- Pesan error berbahasa Indonesia ---------- */
+  function translateError(error) {
+    const code = (error && error.code) || "";
+    const messages = {
+      invalid_credentials: "Email atau password salah.",
+      email_not_confirmed: "Email belum dikonfirmasi. Cek inbox atau folder spam kamu.",
+      user_already_exists: "Email sudah terdaftar. Silakan login.",
+      weak_password: "Password terlalu lemah. Gunakan kombinasi yang lebih kuat.",
+      same_password: "Password baru tidak boleh sama dengan yang lama.",
+      over_email_send_rate_limit: "Terlalu sering meminta email. Coba lagi beberapa menit lagi.",
+      over_request_rate_limit: "Terlalu banyak percobaan. Coba lagi beberapa menit lagi.",
+      email_address_invalid: "Alamat email tidak valid.",
+      email_address_not_authorized: "Server email belum mengizinkan alamat ini. Hubungi admin.",
+    };
+    if (messages[code]) return messages[code];
+    if (error && error.name === "AuthRetryableFetchError") {
+      return "Tidak dapat terhubung ke server. Periksa koneksi internet kamu.";
     }
-  }
-  function storageSet(key, value) {
-    try {
-      sessionStorage.setItem(key, value);
-    } catch (e) {
-      console.error("sessionStorage tidak tersedia:", e);
-    }
-  }
-  function storageRemove(key) {
-    try {
-      sessionStorage.removeItem(key);
-    } catch (e) {
-      /* ignore */
-    }
+    return (error && error.message) || "Terjadi kesalahan. Coba lagi.";
   }
 
-  async function hashPassword(username, password) {
-    if (!window.crypto || !window.crypto.subtle) {
-      throw new Error("Browser tidak mendukung enkripsi. Buka situs lewat HTTPS atau localhost.");
-    }
-    const bytes = new TextEncoder().encode(`${username}:${password}`);
-    const digest = await window.crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  }
-
-  /* ---------- Session + header UI ---------- */
-  function getCurrentUser() {
-    const username = storageGet("username");
-    const role = storageGet("user_role");
-    return username && role ? { username, role } : null;
-  }
-
-  function checkAuthGate() {
-    const user = getCurrentUser();
-    
-    if (!user) {
-      if (modal) {
-        modal.classList.add("is-open");
-        modal.setAttribute("aria-hidden", "false");
-      }
-      if (closeBtn) closeBtn.style.display = "none";
-    } else {
-      if (closeBtn) closeBtn.style.display = "flex";
-      if (modal && modal.classList.contains("is-open")) {
-        modal.classList.remove("is-open");
-        modal.setAttribute("aria-hidden", "true");
-      }
-    }
-  }
-
-  function renderAuthState() {
-    const user = getCurrentUser();
-    if (openBtn) openBtn.hidden = !!user;
-    if (userBox) userBox.hidden = !user;
-    if (usernameEl) usernameEl.textContent = user ? user.username : "";
-    if (userBox) userBox.title = user ? `Peran: ${user.role}` : "";
-
-    checkAuthGate();
-    if (typeof window.checkAdminStatus === "function") {
-      window.checkAdminStatus();
-    }
-  }
-
-  function emitAuthChange() {
-    window.dispatchEvent(new CustomEvent("auth:change", { detail: getCurrentUser() }));
-  }
-
-  /* ---------- Modal controls ---------- */
+  /* ---------- Modal ---------- */
   function showMessage(text, type) {
     if (!messageEl) return;
-    if (!text) {
-      messageEl.hidden = true;
-      messageEl.textContent = "";
-      return;
-    }
-    messageEl.textContent = text;
+    messageEl.hidden = !text;
+    messageEl.textContent = text || "";
     messageEl.className = `auth-message auth-message--${type || "error"}`;
-    messageEl.hidden = false;
   }
 
-  function switchTab(tab) {
-    const isLogin = tab !== "signup";
+  function showView(view) {
+    Object.entries(forms).forEach(([name, form]) => {
+      if (form) form.hidden = name !== view;
+    });
+    if (tabList) tabList.hidden = view !== "login" && view !== "signup";
     tabButtons.forEach((btn) => {
-      const active = btn.dataset.authTab === (isLogin ? "login" : "signup");
+      const active = btn.dataset.authTab === view;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
-    if (loginForm) loginForm.hidden = !isLogin;
-    if (signupForm) signupForm.hidden = isLogin;
     showMessage("");
-
-    const firstInput = (isLogin ? loginForm : signupForm).querySelector("input");
+    const firstInput = forms[view] && forms[view].querySelector("input");
     if (firstInput) setTimeout(() => firstInput.focus(), 50);
   }
 
-  function openAuthModal(tab) {
+  function setModalOpen(open) {
     if (!modal) return;
-    modal.classList.add("is-open");
-    modal.setAttribute("aria-hidden", "false");
-    switchTab(tab || "login");
+    modal.classList.toggle("is-open", open);
+    modal.setAttribute("aria-hidden", open ? "false" : "true");
+  }
+
+  /* Modal hanya boleh ditutup jika sudah login dan tidak sedang membuat sandi baru */
+  function canClose() {
+    return !!currentUser && !recoveryMode;
   }
 
   function closeAuthModal() {
-    if (!modal) return;
-    modal.classList.remove("is-open");
-    modal.setAttribute("aria-hidden", "true");
-    if (loginForm) loginForm.reset();
-    if (signupForm) signupForm.reset();
+    if (!canClose()) return;
+    setModalOpen(false);
+    Object.values(forms).forEach((form) => form && form.reset());
     showMessage("");
   }
 
-  /* ---------- Supabase: signup ---------- */
-  async function usernameExists(username) {
-    const url = `${USERS_ENDPOINT}?username=eq.${encodeURIComponent(username)}&select=username&limit=1`;
-    const response = await fetch(url, { method: "GET", headers: supabaseHeaders() });
-    if (!response.ok) return false;
-    const rows = await response.json();
-    return Array.isArray(rows) && rows.length > 0;
+  function render() {
+    if (openBtn) openBtn.hidden = !!currentUser;
+    if (userBox) {
+      userBox.hidden = !currentUser;
+      userBox.title = currentUser ? `${currentUser.email} · Peran: ${currentUser.role}` : "";
+    }
+    if (usernameEl) usernameEl.textContent = currentUser ? currentUser.username : "";
+    if (closeBtn) closeBtn.style.display = canClose() ? "flex" : "none";
+    if (typeof window.checkAdminStatus === "function") window.checkAdminStatus();
   }
 
-  async function signUp(username, password, adminCode) {
-    if (await usernameExists(username)) {
-      throw new Error("Username sudah digunakan. Pilih username lain.");
-    }
-
-    const passwordHash = await hashPassword(username, password);
-    const assignedRole = (adminCode && adminCode.trim() === ADMIN_SECRET_KEY) ? "admin" : "user";
-
-    let response;
-    try {
-      response = await fetch(USERS_ENDPOINT, {
-        method: "POST",
-        headers: supabaseHeaders({ Prefer: "return=minimal" }),
-        body: JSON.stringify({ 
-          username, 
-          password: passwordHash, 
-          role: assignedRole 
-        }),
-      });
-    } catch (networkError) {
-      console.error("Gagal terhubung ke Supabase:", networkError);
-      throw new Error("Tidak dapat terhubung ke server. Periksa koneksi internet Anda.");
-    }
-
-    if (!response.ok) {
-      const errorBody = await response.json().catch(() => null);
-      console.error(`Signup gagal — status ${response.status}:`, errorBody);
-
-      if (response.status === 409) {
-        throw new Error("Username sudah digunakan. Pilih username lain.");
-      }
-      throw new Error(`Pendaftaran gagal (status ${response.status}).`);
-    }
-
-    if (assignedRole === "admin") {
-      notify("🎉 Pendaftaran berhasil! Akun Anda memiliki hak akses ADMIN.");
-    }
+  /* ---------- Sesi ---------- */
+  async function loadUser(session) {
+    if (!session || !session.user) return null;
+    const { user } = session;
+    const { data, error } = await window.sb
+      .from("profiles")
+      .select("username, role")
+      .eq("id", user.id)
+      .maybeSingle();
+    if (error) console.error("Gagal memuat profil:", error);
+    return {
+      id: user.id,
+      email: user.email,
+      username: (data && data.username) || user.email.split("@")[0],
+      role: (data && data.role) || "user",
+    };
   }
 
-  /* ---------- Supabase: login ---------- */
-  async function logIn(username, password) {
-    const passwordHash = await hashPassword(username, password);
-    const url =
-      `${USERS_ENDPOINT}?username=eq.${encodeURIComponent(username)}` +
-      `&password=eq.${encodeURIComponent(passwordHash)}&select=username,role&limit=1`;
+  let syncCounter = 0;
+  async function syncSession(session) {
+    const syncId = ++syncCounter;
+    const user = await loadUser(session);
+    if (syncId !== syncCounter) return; // sudah ada perubahan sesi yang lebih baru
 
-    let response;
-    try {
-      response = await fetch(url, { method: "GET", headers: supabaseHeaders() });
-    } catch (networkError) {
-      console.error("Gagal terhubung ke Supabase:", networkError);
-      throw new Error("Tidak dapat terhubung ke server. Periksa koneksi internet Anda.");
+    const changed = JSON.stringify(user) !== JSON.stringify(currentUser);
+    currentUser = user;
+    render();
+
+    if (recoveryMode && user) {
+      showView("reset");
+      setModalOpen(true);
+    } else if (!user) {
+      if (!modal.classList.contains("is-open")) showView("login");
+      setModalOpen(true);
+    } else if (changed) {
+      closeAuthModal();
     }
 
-    if (!response.ok) {
-      throw new Error(`Login gagal (status ${response.status}).`);
-    }
-
-    const rows = await response.json();
-    if (!Array.isArray(rows) || rows.length === 0) {
-      throw new Error("Username atau password salah.");
-    }
-    return rows[0];
+    if (changed) window.dispatchEvent(new CustomEvent("auth:change", { detail: currentUser }));
   }
 
   /* ---------- Form handlers ---------- */
-  function setBusy(button, busy) {
-    if (button) button.disabled = busy;
-  }
-
-  async function handleSignupSubmit(event) {
-    event.preventDefault();
-    const username = document.getElementById("signupUsername").value.trim();
-    const password = document.getElementById("signupPassword").value;
-    const adminCodeInput = document.getElementById("signupAdminCode");
-    const adminCode = adminCodeInput ? adminCodeInput.value : "";
-
-    if (!USERNAME_PATTERN.test(username)) {
-      showMessage("Username 3–30 karakter: huruf, angka, titik, garis bawah, atau strip.", "error");
-      return;
-    }
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      showMessage(`Password minimal ${MIN_PASSWORD_LENGTH} karakter.`, "error");
-      return;
-    }
-
-    setBusy(signupSubmitBtn, true);
-    try {
-      await signUp(username, password, adminCode);
-      switchTab("login");
-      document.getElementById("loginUsername").value = username;
-      document.getElementById("loginPassword").focus();
-      signupForm.reset();
-      showMessage("Pendaftaran berhasil! Silakan login.", "success");
-    } catch (error) {
-      showMessage(error && error.message ? error.message : "Pendaftaran gagal. Coba lagi.", "error");
-    } finally {
-      setBusy(signupSubmitBtn, false);
-    }
-  }
-
-  async function handleLoginSubmit(event) {
-    event.preventDefault();
-    const username = document.getElementById("loginUsername").value.trim();
-    const password = document.getElementById("loginPassword").value;
-
-    if (!username || !password) {
-      showMessage("Username dan password wajib diisi.", "error");
-      return;
-    }
-
-    setBusy(loginSubmitBtn, true);
-    try {
-      const user = await logIn(username, password);
-      storageSet("user_role", user.role);
-      storageSet("username", user.username);
-
-      renderAuthState();
-      closeAuthModal();
-      notify(`Selamat datang, ${user.username}!`);
-      emitAuthChange();
-    } catch (error) {
-      showMessage(error && error.message ? error.message : "Login gagal. Coba lagi.", "error");
-    } finally {
-      setBusy(loginSubmitBtn, false);
-    }
-  }
-
-  function handleLogout() {
-    storageRemove("user_role");
-    storageRemove("username");
-    renderAuthState();
-    notify("Anda telah logout.");
-    emitAuthChange();
-  }
-
-  /* ---------- Wiring ---------- */
-  if (openBtn) openBtn.addEventListener("click", () => openAuthModal("login"));
-  if (logoutBtn) logoutBtn.addEventListener("click", handleLogout);
-  if (closeBtn) closeBtn.addEventListener("click", closeAuthModal);
-  if (loginForm) loginForm.addEventListener("submit", handleLoginSubmit);
-  if (signupForm) signupForm.addEventListener("submit", handleSignupSubmit);
-
-  tabButtons.forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.authTab));
-  });
-
-  if (modal) {
-    modal.addEventListener("click", (event) => {
-      if (event.target === modal && getCurrentUser()) closeAuthModal();
+  function handleSubmit(form, handler) {
+    if (!form) return;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!window.sb) {
+        showMessage("Layanan akun gagal dimuat. Muat ulang halaman.");
+        return;
+      }
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true;
+      showMessage("");
+      try {
+        await handler();
+      } catch (error) {
+        console.error(error);
+        showMessage(translateError(error));
+      } finally {
+        button.disabled = false;
+      }
     });
   }
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && modal && modal.classList.contains("is-open") && getCurrentUser()) {
-      closeAuthModal();
+  handleSubmit(forms.login, async () => {
+    const { data, error } = await window.sb.auth.signInWithPassword({
+      email: $("loginEmail").value.trim(),
+      password: $("loginPassword").value,
+    });
+    if (error) throw error;
+    await syncSession(data.session);
+    if (currentUser) notify(`Selamat datang, ${currentUser.username}!`);
+  });
+
+  handleSubmit(forms.signup, async () => {
+    const username = $("signupUsername").value.trim();
+    const email = $("signupEmail").value.trim();
+    const password = $("signupPassword").value;
+
+    if (!USERNAME_PATTERN.test(username)) {
+      showMessage("Username 3–30 karakter: huruf, angka, titik, garis bawah, atau strip.");
+      return;
     }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      showMessage(`Password minimal ${MIN_PASSWORD_LENGTH} karakter.`);
+      return;
+    }
+
+    const check = await window.sb.rpc("username_available", { candidate: username });
+    if (check.error) throw check.error;
+    if (!check.data) {
+      showMessage("Username sudah digunakan. Pilih username lain.");
+      return;
+    }
+
+    const { data, error } = await window.sb.auth.signUp({
+      email,
+      password,
+      options: { data: { username }, emailRedirectTo: redirectUrl() },
+    });
+    if (error) throw error;
+    forms.signup.reset();
+
+    if (data.session) {
+      await syncSession(data.session);
+      notify("Pendaftaran berhasil!");
+      return;
+    }
+    showView("login");
+    $("loginEmail").value = email;
+    showMessage("Cek email kamu untuk konfirmasi akun. Jika sudah pernah terdaftar, langsung login.", "success");
+  });
+
+  handleSubmit(forms.forgot, async () => {
+    const { error } = await window.sb.auth.resetPasswordForEmail($("forgotEmail").value.trim(), {
+      redirectTo: redirectUrl(),
+    });
+    if (error) throw error;
+    // Pesan sengaja sama untuk email terdaftar maupun tidak
+    showMessage("Jika email terdaftar, link reset password sudah dikirim. Cek inbox atau folder spam.", "success");
+  });
+
+  handleSubmit(forms.reset, async () => {
+    const password = $("resetPassword").value;
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      showMessage(`Password minimal ${MIN_PASSWORD_LENGTH} karakter.`);
+      return;
+    }
+    if (password !== $("resetPasswordConfirm").value) {
+      showMessage("Konfirmasi password tidak sama.");
+      return;
+    }
+    const { error } = await window.sb.auth.updateUser({ password });
+    if (error) throw error;
+    recoveryMode = false;
+    render();
+    closeAuthModal();
+    notify("Password berhasil diganti.");
+  });
+
+  /* ---------- Wiring ---------- */
+  if (openBtn) {
+    openBtn.addEventListener("click", () => {
+      showView("login");
+      setModalOpen(true);
+    });
+  }
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", async () => {
+      // scope "local": hanya keluar dari perangkat ini
+      const { error } = await window.sb.auth.signOut({ scope: "local" });
+      if (error) {
+        console.error(error);
+        notify("Gagal logout. Coba lagi.");
+        return;
+      }
+      recoveryMode = false;
+      await syncSession(null);
+      notify("Kamu telah logout.");
+    });
+  }
+  if (closeBtn) closeBtn.addEventListener("click", closeAuthModal);
+  tabButtons.forEach((btn) => btn.addEventListener("click", () => showView(btn.dataset.authTab)));
+  document.querySelectorAll("[data-auth-view]").forEach((btn) =>
+    btn.addEventListener("click", () => showView(btn.dataset.authView))
+  );
+  if (modal) {
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal) closeAuthModal();
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && modal && modal.classList.contains("is-open")) closeAuthModal();
   });
 
   /* ---------- Public API ---------- */
-  window.getCurrentUser = getCurrentUser;
-  window.isAdmin = function isAdmin() {
-    const user = getCurrentUser();
-    return !!user && user.role === "admin";
-  };
+  window.getCurrentUser = () => (currentUser ? { ...currentUser } : null);
+  window.isAdmin = () => !!currentUser && currentUser.role === "admin";
 
-  renderAuthState();
+  render();
+  showView("login");
+
+  if (!window.sb) {
+    setModalOpen(true);
+    showMessage("Layanan akun gagal dimuat. Muat ulang halaman.");
+    return;
+  }
+
+  /* Event pertama (INITIAL_SESSION) memuat sesi tersimpan.
+     setTimeout: memanggil API Supabase langsung di dalam callback ini bisa membuat deadlock. */
+  window.sb.auth.onAuthStateChange((event, session) => {
+    if (event === "PASSWORD_RECOVERY") recoveryMode = true;
+    setTimeout(async () => {
+      await syncSession(session);
+      if (event === "INITIAL_SESSION" && window.authRedirect.error && !session) {
+        showView("forgot");
+        showMessage("Link sudah kedaluwarsa atau tidak valid. Minta link baru.");
+      }
+    }, 0);
+  });
 })();

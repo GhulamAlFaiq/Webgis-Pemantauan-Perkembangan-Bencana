@@ -3,16 +3,10 @@
    ========================================================= */
 
 (function () {
-  /* ---------- Supabase configuration ---------- */
-  const SUPABASE_URL = "https://vxynzouszcgnvrjyzivy.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_EtvBeDvLiJmQt537qLQGOw_jv-xHiNA";
-  const TABLE_NAME = "reports";
-  const REPORTS_ENDPOINT = `${SUPABASE_URL}/rest/v1/${TABLE_NAME}`;
-
   const PHOTO_BUCKET = "disaster-photos";
   const MAX_PHOTO_BYTES = 4 * 1024 * 1024; // 4 MB
-  const TTL_MS = 24 * 60 * 60 * 1000; // 24 jam
   const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+  const PHOTO_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
 
   const DISASTER_LABELS = {
     flood: "Banjir",
@@ -29,156 +23,88 @@
   let cachedReports = [];
   let markersById = {};
 
-  function supabaseHeaders(extra) {
-    return Object.assign(
-      {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
-        "Content-Type": "application/json",
-      },
-      extra || {}
-    );
-  }
-
   function rowToReport(row) {
     return {
       id: row.id,
-      lat: typeof row.lat === "number" ? row.lat : parseFloat(row.lat),
-      lng: typeof row.lng === "number" ? row.lng : parseFloat(row.lng),
+      userId: row.user_id || null,
+      lat: Number(row.lat),
+      lng: Number(row.lng),
       disasterType: row.jenis,
       description: row.deskripsi,
       reporterName: row.nama,
-      createdAt: row.created_at || row.createdAt || null,
+      createdAt: row.created_at || null,
       expiresAt: row.expires_at,
       status: row.status,
       photoUrl: row.photo_url || null,
     };
   }
 
+  /* status, user_id, created_at, dan expires_at diisi oleh database */
   function reportToPayload(report) {
     return {
       id: report.id,
       nama: report.reporterName,
       jenis: report.disasterType,
       deskripsi: report.description,
-      lat: parseFloat(report.lat),
-      lng: parseFloat(report.lng),
-      expires_at: report.expiresAt,
-      status: report.status || "pending",
+      lat: report.lat,
+      lng: report.lng,
       photo_url: report.photoUrl || null,
     };
   }
 
-  function buildPhotoFilename(reportId, file) {
-    const fromName = (file.name || "").split(".").pop().toLowerCase();
-    const fromMime = (file.type || "").split("/")[1] || "";
-    const rawExt = /^[a-z0-9]{2,5}$/.test(fromName) ? fromName : fromMime;
-    const ext = (rawExt || "jpg").replace(/[^a-z0-9]/g, "").slice(0, 5) || "jpg";
-    const rand = Math.random().toString(36).slice(2, 8);
-    return `${reportId}_${rand}.${ext}`;
+  function requireClient() {
+    if (!window.sb) throw new Error("Layanan data gagal dimuat. Muat ulang halaman.");
+    return window.sb;
   }
 
-  async function uploadPhoto(file, reportId) {
-    const filename = buildPhotoFilename(reportId, file);
-    const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/${filename}`;
-    let response;
-
-    try {
-      response = await fetch(uploadUrl, {
-        method: "POST",
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          "Content-Type": file.type || "image/jpeg",
-        },
-        body: file,
-      });
-    } catch (networkError) {
-      throw new Error("Tidak dapat mengunggah foto. Periksa koneksi internet Anda.");
+  async function uploadPhoto(file, reportId, userId) {
+    const bucket = requireClient().storage.from(PHOTO_BUCKET);
+    const path = `${userId}/${reportId}.${PHOTO_TYPES[file.type]}`;
+    const { error } = await bucket.upload(path, file, { contentType: file.type });
+    if (error) {
+      console.error("Upload foto gagal:", error);
+      throw new Error("Gagal mengunggah foto. Coba lagi.");
     }
-
-    if (!response.ok) {
-  const errBody = await response.text().catch(() => "");
-  console.error("Upload foto gagal:", response.status, errBody);
-  throw new Error(`Gagal mengunggah foto (status ${response.status}).`);
-}
-
-    return `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${filename}`;
+    return bucket.getPublicUrl(path).data.publicUrl;
   }
 
   function generateReportId() {
-    return `rep_${Date.now()}`;
+    return `rep_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
   async function fetchActiveReports() {
-    const response = await fetch(`${REPORTS_ENDPOINT}?status=eq.approved`, {
-      method: "GET",
-      headers: supabaseHeaders(),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Supabase GET merespons dengan status ${response.status}`);
-    }
-
-    const rows = await response.json();
-    const now = new Date();
-
-    return rows
-      .map(rowToReport)
-      .filter((report) => report.expiresAt && new Date(report.expiresAt) > now);
+    const { data, error } = await requireClient()
+      .from(TABLE_NAME)
+      .select("*")
+      .eq("status", "approved")
+      .gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    return data.map(rowToReport);
   }
 
   async function insertReport(report) {
-    const payload = reportToPayload(report);
-    let response;
-
-    try {
-      response = await fetch(REPORTS_ENDPOINT, {
-        method: "POST",
-        headers: supabaseHeaders({ Prefer: "return=minimal" }),
-        body: JSON.stringify(payload),
-      });
-    } catch (networkError) {
-      throw new Error("Tidak dapat terhubung ke server. Periksa koneksi internet Anda.");
+    const { error } = await requireClient().from(TABLE_NAME).insert(reportToPayload(report));
+    if (error) {
+      console.error("Insert laporan gagal:", error);
+      throw new Error("Gagal mengirim laporan ke server.");
     }
-
-    if (!response.ok) {
-      throw new Error(`Gagal mengirim laporan ke server (status ${response.status}).`);
-    }
-
-    return report;
   }
 
   async function resolveReportOnSupabase(id) {
-    const response = await fetch(`${REPORTS_ENDPOINT}?id=eq.${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: supabaseHeaders(),
-      body: JSON.stringify({ status: "resolved" }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Supabase PATCH merespons dengan status ${response.status}`);
-    }
+    // .select() memastikan ada baris yang benar-benar berubah (RLS bisa menolak tanpa error)
+    const { data, error } = await requireClient()
+      .from(TABLE_NAME)
+      .update({ status: "resolved" })
+      .eq("id", id)
+      .select("id");
+    if (error) throw error;
+    if (!data.length) throw new Error("Tidak ada laporan yang diubah.");
   }
 
-  function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str == null ? "" : String(str);
-    return div.innerHTML;
-  }
-
-  function formatDateTime(isoString) {
-    const date = new Date(isoString);
-    if (isNaN(date.getTime())) return "-";
-    return (
-      date.toLocaleString("id-ID", {
-        day: "2-digit",
-        month: "long",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      }) + " WIB"
-    );
+  function canResolve(report) {
+    const user = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
+    return !!user && !!report && (user.role === "admin" || report.userId === user.id);
   }
 
   function formatRemainingTime(expiresAtIso) {
@@ -217,23 +143,16 @@
   /* ---------- Pop-up Laporan dengan Validasi Hak Akses ---------- */
   function buildReportPopup(report) {
     const label = DISASTER_LABELS[report.disasterType] || "Lainnya";
-    const reportId = String(report.id).replace(/'/g, "");
-    const photoHtml = report.photoUrl 
-      ? `<div style="margin-top:8px;margin-bottom:6px;"><img src="${escapeHtml(report.photoUrl)}" style="width:100%;max-height:140px;object-fit:cover;border-radius:8px;cursor:pointer;" onclick="window.open('${escapeHtml(report.photoUrl)}', '_blank')"></div>` 
-      : '';
+    const photoHtml = report.photoUrl && /^https:\/\//i.test(report.photoUrl)
+      ? `<a href="${escapeHtml(report.photoUrl)}" target="_blank" rel="noopener" style="display:block;margin:8px 0 6px;"><img src="${escapeHtml(report.photoUrl)}" alt="Foto kejadian" style="width:100%;max-height:140px;object-fit:cover;border-radius:8px;"></a>`
+      : "";
 
-    // Cek User yang sedang login
-    const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
-    const isAdmin = currentUser && currentUser.role === "admin";
-    const isOwner = currentUser && report.reporterName && 
-      (currentUser.username.trim().toLowerCase() === String(report.reporterName).trim().toLowerCase());
-
-    // Tombol Hapus hanya muncul untuk Admin atau Pemilik Laporan
-    const deleteButtonHtml = (isAdmin || isOwner)
-      ? `<button type="button" onclick="resolveReport('${reportId}')" class="btn-delete-report">
+    // Tombol Hapus hanya muncul untuk Admin atau Pemilik Laporan (database tetap memeriksa ulang)
+    const deleteButtonHtml = canResolve(report)
+      ? `<button type="button" data-resolve="${escapeHtml(report.id)}" class="btn-delete-report">
           ✅ Selesaikan / Hapus Laporan
          </button>`
-      : '';
+      : "";
 
     return `
       <div style="min-width:215px;font-family:inherit;">
@@ -248,7 +167,7 @@
           <i class="fa-regular fa-user"></i> ${escapeHtml(report.reporterName || "Anonim")}
         </div>
         <div style="font-size:11.5px;color:#5A6472;margin-bottom:6px;">
-          <i class="fa-regular fa-clock"></i> ${formatDateTime(report.createdAt)}
+          <i class="fa-regular fa-clock"></i> ${formatWib(report.createdAt)}
         </div>
         <div style="margin-bottom:8px;">
           <span class="ttl-badge">⏳ ${escapeHtml(formatRemainingTime(report.expiresAt))}</span>
@@ -265,7 +184,11 @@
 
     const marker = L.marker([report.lat, report.lng], { icon: createUserReportIcon() });
     marker.bindPopup(buildReportPopup(report));
-    marker.on("popupopen", () => marker.setPopupContent(buildReportPopup(report)));
+    marker.on("popupopen", (event) => {
+      marker.setPopupContent(buildReportPopup(report));
+      const button = event.popup.getElement().querySelector("[data-resolve]");
+      if (button) button.addEventListener("click", () => window.resolveReport(report.id));
+    });
 
     userReportsLayer.addLayer(marker);
     markersById[report.id] = marker;
@@ -373,7 +296,17 @@
     return;
   }
 
+  const user = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
+  if (!user) {
+    showToast("Silakan login terlebih dahulu untuk mengirim laporan.");
+    return;
+  }
+
   const file = photoEl && photoEl.files ? photoEl.files[0] : null;
+  if (file && !PHOTO_TYPES[file.type]) {
+    showToast("Format foto harus JPG, PNG, WEBP, atau GIF.");
+    return;
+  }
   if (file && file.size > MAX_PHOTO_BYTES) {
     showToast("Ukuran foto melebihi batas 4 MB!");
     return;
@@ -386,25 +319,17 @@
     const reportId = generateReportId();
 
     // Upload foto (jika ada) — gagal upload = laporan tidak dikirim, bukan diam-diam tanpa foto
-    let photoUrl = null;
-    if (file) {
-      photoUrl = await uploadPhoto(file, reportId);
-    }
+    const photoUrl = file ? await uploadPhoto(file, reportId, user.id) : null;
 
-    const draftReport = {
+    await insertReport({
       id: reportId,
       lat,
       lng,
       disasterType: typeEl ? typeEl.value : "other",
       description: descEl ? descEl.value.trim() : "",
-      reporterName: nameEl ? nameEl.value.trim() || "Anonim" : "Anonim",
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + TTL_MS).toISOString(),
-      status: "pending",
-      photoUrl: photoUrl            // ✅ camelCase, sesuai reportToPayload
-    };
-
-    await insertReport(draftReport);
+      reporterName: (nameEl && nameEl.value.trim()) || "Anonim",
+      photoUrl,
+    });
     closeReportModal();
     showToast("✅ Laporan berhasil dikirim! Menunggu verifikasi admin.");
   } catch (error) {
@@ -455,11 +380,8 @@ async function refreshReportsFromServer() {
 
     safeUpdateDashboardStats();
 
-    // OTOMATIS LOAD FASKES SAAT DATA LAPORAN SUPABASE SELESAI DITERIMA
-    const shelterCheckbox = document.getElementById("chk-shelter");
-    if (shelterCheckbox && shelterCheckbox.checked && typeof window.loadShelterData === "function" && mapRef) {
-      window.loadShelterData(mapRef);
-    }
+    // Faskes dimuat ulang hanya jika titik bencana berubah
+    if (typeof window.refreshShelters === "function") window.refreshShelters();
   } catch (error) {
     console.error("Gagal memuat laporan warga dari Supabase:", error);
   }
@@ -470,13 +392,9 @@ async function refreshReportsFromServer() {
     if (id == null) return;
 
     const targetReport = cachedReports.find((r) => String(r.id) === String(id));
-    const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
-    const isAdmin = currentUser && currentUser.role === "admin";
-    const isOwner = currentUser && targetReport && targetReport.reporterName && 
-      (currentUser.username.trim().toLowerCase() === String(targetReport.reporterName).trim().toLowerCase());
 
     // Blokir jika bukan Admin dan bukan Pemilik Laporan
-    if (!isAdmin && !isOwner) {
+    if (!canResolve(targetReport)) {
       showToast("⛔ Anda tidak memiliki izin untuk menghapus laporan ini.");
       return;
     }
@@ -490,7 +408,9 @@ async function refreshReportsFromServer() {
       removeReportMarker(id);
       cachedReports = cachedReports.filter((report) => String(report.id) !== String(id));
       showToast("Laporan ditandai selesai dan dihapus dari peta.");
+      if (typeof window.refreshShelters === "function") window.refreshShelters();
     } catch (error) {
+      console.error("Gagal menyelesaikan laporan:", error);
       showToast("Gagal menghapus laporan. Coba lagi.");
     } finally {
       safeUpdateDashboardStats();
@@ -510,6 +430,12 @@ async function refreshReportsFromServer() {
     await refreshReportsFromServer();
     setInterval(refreshReportsFromServer, REFRESH_INTERVAL_MS);
   };
+
+  /* Tutup popup lama agar tombol aksi mengikuti akun yang sedang login */
+  window.addEventListener("auth:change", () => {
+    if (mapRef) mapRef.closePopup();
+    refreshReportsFromServer();
+  });
 
   window.refreshReportsFromServer = refreshReportsFromServer;
   window.getUserReports = function getUserReports() { return cachedReports.slice(); };

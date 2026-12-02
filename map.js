@@ -1,7 +1,8 @@
 /* map.js */
 document.addEventListener("DOMContentLoaded", function () {
-  const INDONESIA_CENTER = [-2.5, 118.0];
-  const DEFAULT_ZOOM = 5;
+  const JAWA_TENGAH_CENTER = [-7.15, 110.14];
+  const DEFAULT_ZOOM = 8;
+  const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
   function safeUpdateDashboardStats() {
     try {
@@ -15,7 +16,7 @@ document.addEventListener("DOMContentLoaded", function () {
   window.safeUpdateDashboardStats = safeUpdateDashboardStats;
 
   const map = L.map("map", {
-    center: INDONESIA_CENTER,
+    center: JAWA_TENGAH_CENTER,
     zoom: DEFAULT_ZOOM,
     zoomControl: false,
   });
@@ -57,7 +58,7 @@ document.addEventListener("DOMContentLoaded", function () {
   if (sidebarCollapse) sidebarCollapse.addEventListener("click", collapseSidebar);
   if (sidebarToggle) sidebarToggle.addEventListener("click", expandSidebar);
 
-  const PETABENCANA_TYPES = ["flood", "wind", "landslide", "earthquake", "disaster"];
+  const PETABENCANA_TYPES = ["flood", "wind", "landslide", "earthquake"];
 
   function getActivePetaBencanaTypes() {
     return PETABENCANA_TYPES.filter((type) => {
@@ -121,13 +122,17 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
 
-  try {
-    if (typeof initReportFeature === "function") {
-      initReportFeature(map);
-    }
-  } catch (error) {
-    console.error("Gagal menginisialisasi fitur pelaporan warga:", error);
-  }
+  /* Faskes bergantung pada titik bencana, jadi baru dimuat setelah semua sumber siap */
+  let sourcesReady = false;
+  window.refreshShelters = function refreshShelters() {
+    const checkbox = document.getElementById("chk-shelter");
+    if (!sourcesReady || !checkbox || !checkbox.checked) return Promise.resolve();
+    return refreshShelterData(map);
+  };
+
+  const reportsReady = Promise.resolve()
+    .then(() => initReportFeature(map))
+    .catch((error) => console.error("Gagal menginisialisasi fitur pelaporan warga:", error));
 
   safeUpdateDashboardStats();
 
@@ -139,29 +144,19 @@ document.addEventListener("DOMContentLoaded", function () {
   window.addEventListener("resize", () => map.invalidateSize());
 
   (async function initializeDataSources() {
-    try {
-      if (typeof loadPetaBencanaData === "function") await loadPetaBencanaData(map);
-    } catch (error) {
-      console.error("PetaBencana Error:", error);
-    } finally {
-      safeUpdateDashboardStats();
-    }
-
-    try {
-      if (typeof loadBmkgData === "function") await loadBmkgData(map);
-    } catch (error) {
-      console.error("BMKG Error:", error);
-    }
-
-    const shelterCheckbox = document.getElementById("chk-shelter");
-    if (shelterCheckbox && shelterCheckbox.checked) {
-      try {
-        if (typeof loadShelterData === "function") await loadShelterData(map);
-      } catch (error) {
-        console.error("Shelter Error:", error);
-      }
-    }
+    await Promise.allSettled([reportsReady, loadPetaBencanaData(map), loadBmkgData(map)]);
+    safeUpdateDashboardStats();
+    sourcesReady = true;
+    await window.refreshShelters();
   })();
+
+  /* Refresh berkala, dilewati saat tab tidak terlihat. Laporan warga di-refresh oleh report.js */
+  setInterval(async () => {
+    if (document.hidden) return;
+    await Promise.allSettled([loadPetaBencanaData(map), refreshBmkgData(map)]);
+    safeUpdateDashboardStats();
+    await window.refreshShelters();
+  }, REFRESH_INTERVAL_MS);
 
   /* Listener Klik Peta Cuaca */
   map.on("click", async function (e) {

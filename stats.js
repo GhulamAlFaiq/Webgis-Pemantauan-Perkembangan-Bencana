@@ -22,22 +22,10 @@
     other: "Lainnya",
   };
 
-  /* ---------- Spatial helper (Turf.js) ---------- */
-  function getCentralJavaPolygon() {
-    return turf.bboxPolygon(JAVA_TENGAH_BBOX);
-  }
-
+  /* ---------- Spatial helper ---------- */
   function isInsideCentralJava(lat, lng) {
-    if (typeof lat !== "number" || typeof lng !== "number" || Number.isNaN(lat) || Number.isNaN(lng)) {
-      return false;
-    }
-    try {
-      const point = turf.point([lng, lat]);
-      return turf.booleanPointInPolygon(point, getCentralJavaPolygon());
-    } catch (error) {
-      console.error("Gagal menjalankan analisis spasial Turf.js:", error);
-      return false;
-    }
+    const [west, south, east, north] = JAVA_TENGAH_BBOX;
+    return lng >= west && lng <= east && lat >= south && lat <= north;
   }
 
   /* ---------- Data collection (pulls from api.js + report.js) ---------- */
@@ -96,7 +84,7 @@
   window.updateDashboardStats = function updateDashboardStats() {
     const allPoints = collectAllPoints();
 
-    // Spatial aggregation via Turf: only count points that genuinely fall
+    // Spatial filter: only count points that genuinely fall
     // inside the Central Java bbox, filtering out stray/invalid coordinates.
     const activePoints = allPoints.filter((point) => isInsideCentralJava(point.lat, point.lng));
 
@@ -107,12 +95,8 @@
     setText("statMostFrequent", mostFrequentType(activePoints));
     setText("statUserReports", userReportsCount);
 
-    const now = new Date().toLocaleString("id-ID", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    // Ringkas (jam saja) agar muat di kartu
+    const now = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" });
     setText("statLastUpdate", now);
   };
 
