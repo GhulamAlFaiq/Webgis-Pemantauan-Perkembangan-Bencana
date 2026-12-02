@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WebGIS Pemantauan Bencana Indonesia</title>
+  <title>WebGIS Pemantauan Bencana Jawa Tengah</title>
 
   <!-- Leaflet CSS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
@@ -25,7 +25,9 @@
     .navbar__actions { display: flex; align-items: center; gap: 18px; flex-shrink: 0; }
     .auth-area { display: flex; align-items: center; }
     .auth-user { display: flex; align-items: center; gap: 10px; }
-    .auth-user[hidden], .auth-form[hidden], .auth-message[hidden], #authOpenBtn[hidden] { display: none; }
+    .auth-user[hidden], .auth-form[hidden], .auth-tabs[hidden], .auth-message[hidden], #authOpenBtn[hidden] { display: none; }
+    .auth-link { align-self: center; margin-top: 14px; background: none; border: none; padding: 0; font-family: var(--font-base, inherit); font-size: 12.5px; font-weight: 700; color: var(--color-primary-light, #3b82c4); cursor: pointer; }
+    .auth-link:hover { text-decoration: underline; }
     .auth-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: var(--radius-sm, 10px); font-family: var(--font-base, inherit); font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: filter 0.15s, background 0.15s, border-color 0.15s; }
     .auth-btn--login { background: var(--color-accent, #ff6b35); color: #fff; border: none; box-shadow: 0 4px 12px rgba(255, 107, 53, 0.3); }
     .auth-btn--login:hover { filter: brightness(1.07); }
@@ -56,8 +58,8 @@
     <div class="navbar__brand">
       <i class="fa-solid fa-triangle-exclamation navbar__logo"></i>
       <div class="navbar__title-group">
-        <h1 class="navbar__title">WebGIS Pemantauan Bencana Indonesia</h1>
-        <span class="navbar__subtitle">Spatiotemporal Disaster Monitoring — Indonesia</span>
+        <h1 class="navbar__title">WebGIS Pemantauan Bencana Jawa Tengah</h1>
+        <span class="navbar__subtitle">Spatiotemporal Disaster Monitoring — Jawa Tengah</span>
       </div>
     </div>
     <div class="navbar__actions">
@@ -254,18 +256,19 @@
             id="reportDescription"
             name="description"
             rows="3"
+            maxlength="1000"
             placeholder="Contoh: Ketinggian air sekitar 30 cm, jalan tidak bisa dilalui motor..."
           ></textarea>
         </div>
 
         <div class="form-group">
           <label for="reportPhoto">Foto Bencana (Maksimal 4 MB)</label>
-          <input type="file" id="reportPhoto" accept="image/*">
+          <input type="file" id="reportPhoto" accept="image/jpeg,image/png,image/webp,image/gif">
         </div>
 
         <div class="form-group">
           <label for="reportName">Nama Pelapor</label>
-          <input type="text" id="reportName" name="reporterName" placeholder="Anonim" />
+          <input type="text" id="reportName" name="reporterName" placeholder="Anonim" maxlength="60" />
         </div>
 
         <div class="modal__actions">
@@ -280,18 +283,24 @@
 
   <!-- ===== Admin Moderation Modal ===== -->
   <div id="adminModal" class="modal-overlay" aria-hidden="true">
-    <div class="modal" role="dialog" style="width: 520px;">
+    <div class="modal" role="dialog" aria-modal="true" style="width: 580px;">
       <div class="modal__header">
         <h2 class="modal__title"><i class="fa-solid fa-shield-halved"></i> Panel Moderasi Admin</h2>
-        <button type="button" id="adminModalClose" class="icon-btn"><i class="fa-solid fa-xmark"></i></button>
+        <button type="button" id="adminModalClose" class="icon-btn" aria-label="Tutup"><i class="fa-solid fa-xmark"></i></button>
       </div>
-      <div id="adminPendingList" class="modal__body" style="gap: 12px; max-height: 70vh; overflow-y: auto;">
-        <!-- Cards pending dimuat via admin.js -->
+
+      <div class="auth-tabs" style="margin-bottom: 12px;">
+        <button type="button" id="tabPendingReports" class="auth-tab is-active">🚨 Moderasi Laporan</button>
+        <button type="button" id="tabManageUsers" class="auth-tab">👥 Kelola Pengguna</button>
       </div>
+
+      <!-- Dimuat via admin.js -->
+      <div id="adminPendingList" class="modal__body" style="gap: 12px; max-height: 60vh; overflow-y: auto;"></div>
+      <div id="adminUsersList" class="modal__body" style="display:none; gap: 10px; max-height: 60vh; overflow-y: auto;"></div>
     </div>
   </div>
-  
-  <!-- Auth Modal -->
+
+  <!-- ===== Auth Modal ===== -->
   <div id="authModal" class="modal-overlay" aria-hidden="true">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
       <div class="modal__header">
@@ -303,7 +312,7 @@
         </button>
       </div>
 
-      <div class="auth-tabs" role="tablist">
+      <div id="authTabs" class="auth-tabs" role="tablist">
         <button type="button" class="auth-tab is-active" role="tab" aria-selected="true" data-auth-tab="login">Login</button>
         <button type="button" class="auth-tab" role="tab" aria-selected="false" data-auth-tab="signup">Daftar</button>
       </div>
@@ -312,86 +321,89 @@
         <p id="authMessage" class="auth-message" role="alert" hidden></p>
 
         <!-- Login -->
-        <form id="loginForm" class="auth-form" autocomplete="on">
+        <form id="loginForm" class="auth-form">
           <div class="form-group">
-            <label for="loginUsername">Username</label>
-            <input type="text" id="loginUsername" name="username" autocomplete="username" required />
+            <label for="loginEmail">Email</label>
+            <input type="email" id="loginEmail" autocomplete="email" required />
           </div>
           <div class="form-group">
             <label for="loginPassword">Password</label>
-            <input type="password" id="loginPassword" name="password" autocomplete="current-password" required />
+            <input type="password" id="loginPassword" autocomplete="current-password" required />
           </div>
           <div class="modal__actions">
             <button type="submit" id="loginSubmitBtn" class="btn btn--primary">
               <i class="fa-solid fa-right-to-bracket"></i> Login
             </button>
           </div>
+          <button type="button" class="auth-link" data-auth-view="forgot">Lupa sandi?</button>
         </form>
 
-        <!-- index.html — Perbarui Form Signup di Auth Modal -->
-<form id="signupForm" class="auth-form" autocomplete="on" hidden>
-  <div class="form-group">
-    <label for="signupUsername">Username</label>
-    <input type="text" id="signupUsername" name="username" autocomplete="username" minlength="3" maxlength="30" placeholder="3–30 karakter" required />
-  </div>
-  <div class="form-group">
-    <label for="signupPassword">Password</label>
-    <input type="password" id="signupPassword" name="password" autocomplete="new-password" minlength="6" placeholder="Minimal 6 karakter" required />
-  </div>
-  
-  <!-- BISA ISI KODE INI JIKA INGIN DAFTAR SEBAGAI ADMIN -->
-  <div class="form-group">
-    <label for="signupAdminCode">Kode Akses Admin <small style="color:#888;font-weight:normal;">(Opsional)</small></label>
-    <input type="password" id="signupAdminCode" name="adminCode" placeholder="Masukkan kode rahasia jika Anda Admin" />
-  </div>
+        <!-- Daftar -->
+        <form id="signupForm" class="auth-form" hidden>
+          <div class="form-group">
+            <label for="signupUsername">Username</label>
+            <input type="text" id="signupUsername" autocomplete="username" minlength="3" maxlength="30" placeholder="3–30 karakter" required />
+          </div>
+          <div class="form-group">
+            <label for="signupEmail">Email</label>
+            <input type="email" id="signupEmail" autocomplete="email" required />
+          </div>
+          <div class="form-group">
+            <label for="signupPassword">Password</label>
+            <input type="password" id="signupPassword" autocomplete="new-password" minlength="8" placeholder="Minimal 8 karakter" required />
+          </div>
+          <div class="modal__actions">
+            <button type="submit" id="signupSubmitBtn" class="btn btn--primary">
+              <i class="fa-solid fa-user-plus"></i> Daftar
+            </button>
+          </div>
+        </form>
 
-  <div class="modal__actions">
-    <button type="submit" id="signupSubmitBtn" class="btn btn--primary">
-      <i class="fa-solid fa-user-plus"></i> Daftar
-    </button>
-  </div>
-</form>
+        <!-- Lupa sandi -->
+        <form id="forgotForm" class="auth-form" hidden>
+          <p class="panel-section__hint">Masukkan email akunmu. Kami kirim link untuk membuat password baru.</p>
+          <div class="form-group">
+            <label for="forgotEmail">Email</label>
+            <input type="email" id="forgotEmail" autocomplete="email" required />
+          </div>
+          <div class="modal__actions">
+            <button type="submit" id="forgotSubmitBtn" class="btn btn--primary">
+              <i class="fa-solid fa-paper-plane"></i> Kirim Link Reset
+            </button>
+          </div>
+          <button type="button" class="auth-link" data-auth-view="login">Kembali ke login</button>
+        </form>
 
-<!-- index.html — Perbarui Modal Admin (Tambahkan Tab Kelola Pengguna) -->
-<div id="adminModal" class="modal-overlay" aria-hidden="true">
-  <div class="modal" role="dialog" style="width: 580px;">
-    <div class="modal__header">
-      <h2 class="modal__title"><i class="fa-solid fa-shield-halved"></i> Panel Moderasi Admin</h2>
-      <button type="button" id="adminModalClose" class="icon-btn"><i class="fa-solid fa-xmark"></i></button>
+        <!-- Password baru (dibuka dari link email) -->
+        <form id="resetForm" class="auth-form" hidden>
+          <div class="form-group">
+            <label for="resetPassword">Password Baru</label>
+            <input type="password" id="resetPassword" autocomplete="new-password" minlength="8" placeholder="Minimal 8 karakter" required />
+          </div>
+          <div class="form-group">
+            <label for="resetPasswordConfirm">Ulangi Password Baru</label>
+            <input type="password" id="resetPasswordConfirm" autocomplete="new-password" minlength="8" required />
+          </div>
+          <div class="modal__actions">
+            <button type="submit" id="resetSubmitBtn" class="btn btn--primary">
+              <i class="fa-solid fa-key"></i> Simpan Password
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
-
-    <!-- Navigation Tab Admin -->
-    <div class="auth-tabs" style="margin-bottom: 12px;">
-      <button type="button" id="tabPendingReports" class="auth-tab is-active" onclick="switchAdminTab('reports')">
-        🚨 Moderasi Laporan
-      </button>
-
-      <button type="button" id="tabManageUsers" class="auth-tab" onclick="switchAdminTab('users')">
-        👥 Kelola Pengguna
-      </button>
-    </div>
-
-    <!-- Area Moderasi Laporan Bencana -->
-    <div id="adminPendingList" class="modal__body" style="gap: 12px; max-height: 60vh; overflow-y: auto;">
-      <!-- Dimuat via admin.js -->
-    </div>
-
-    <!-- Area Kelola Pengguna (Default Hidden) -->
-    <div id="adminUsersList" class="modal__body" style="display:none; gap: 10px; max-height: 60vh; overflow-y: auto;">
-      <!-- Dimuat via admin.js -->
-    </div>
   </div>
-</div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" aria-live="polite"></div>
 
-  <!-- Leaflet & Turf JS -->
+  <!-- Leaflet & Supabase JS -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.js"></script>
 
   <!-- App scripts -->
+  <script src="supabase.js"></script>
   <script src="api.js"></script>
   <script src="report.js"></script>
   <script src="stats.js"></script>

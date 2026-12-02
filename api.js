@@ -165,25 +165,9 @@
     });
   }
 
-  function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str == null ? "" : String(str);
-    return div.innerHTML;
-  }
-
   function formatDateTime(isoString) {
-    if (!isoString) return "Waktu tidak diketahui";
-    const date = new Date(isoString);
-    if (isNaN(date.getTime())) return "Waktu tidak diketahui";
-    return (
-      date.toLocaleString("id-ID", {
-        day: "2-digit",
-        month: "long",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      }) + " WIB"
-    );
+    const text = window.formatWib(isoString);
+    return text === "-" ? "Waktu tidak diketahui" : text;
   }
 
   function getWaterLevel(reportData) {
@@ -242,18 +226,25 @@
   }
 
   function formatShortNow(date) {
-    return (date || new Date()).toLocaleString("id-ID", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return window.formatWib(date || new Date(), { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   }
 
   /* ---------- PetaBencana.id Layer ---------- */
   let clusterGroup = null;
   let allMarkers = [];
   let pbLoadingPromise = null;
+  const TOGGLEABLE_TYPES = ["flood", "wind", "landslide", "earthquake"];
+  let selectedTypes = TOGGLEABLE_TYPES.slice();
+
+  /* Jenis tanpa checkbox (fire, haze, volcano, dll.) selalu ditampilkan */
+  function renderPetaBencanaMarkers() {
+    clusterGroup.clearLayers();
+    clusterGroup.addLayers(
+      allMarkers
+        .filter((entry) => !TOGGLEABLE_TYPES.includes(entry.type) || selectedTypes.includes(entry.type))
+        .map((entry) => entry.marker)
+    );
+  }
 
   async function doLoadPetaBencana(map) {
     setStatus("loading", "Memuat data bencana...");
@@ -287,9 +278,8 @@
       });
 
       /* Ganti marker lama hanya setelah data baru siap (tidak berkedip) */
-      clusterGroup.clearLayers();
       allMarkers = nextMarkers;
-      clusterGroup.addLayers(allMarkers.map((entry) => entry.marker));
+      renderPetaBencanaMarkers();
 
       if (result.stale) {
         setStatus(
@@ -313,13 +303,9 @@
     return pbLoadingPromise;
   };
 
-  window.filterPetaBencanaData = function filterPetaBencanaData(selectedTypes) {
-    if (!clusterGroup) return;
-    clusterGroup.clearLayers();
-    const visibleMarkers = allMarkers
-      .filter((entry) => selectedTypes.includes(entry.type))
-      .map((entry) => entry.marker);
-    clusterGroup.addLayers(visibleMarkers);
+  window.filterPetaBencanaData = function filterPetaBencanaData(types) {
+    selectedTypes = types;
+    if (clusterGroup) renderPetaBencanaMarkers();
   };
 
   window.getPetaBencanaReports = function getPetaBencanaReports() {
@@ -414,6 +400,16 @@
     return bmkgLoadingPromise;
   };
 
+  /* Ambil ulang data BMKG (hanya jika layernya sedang tampil) */
+  window.refreshBmkgData = function refreshBmkgData(map) {
+    if (!bmkgLayerGroup || !map.hasLayer(bmkgLayerGroup)) {
+      bmkgDataLoaded = false;
+      return Promise.resolve();
+    }
+    bmkgDataLoaded = false;
+    return window.loadBmkgData(map);
+  };
+
   window.removeBmkgOverlay = function removeBmkgOverlay(map) {
     if (bmkgLayerGroup) map.removeLayer(bmkgLayerGroup);
   };
@@ -458,6 +454,7 @@
   let shelterLayerGroup = null;
   const renderedShelterKeys = new Set(); // cegah marker faskes dobel antar-pencarian
   let shelterRequestId = 0; // penanda request terbaru, request lama dibuang
+  let shelterSignature = null; // sidik titik bencana terakhir; null = perlu dimuat ulang
   const overpassInflight = new Map();
 
   /* Hitung Jarak Haversine (km) */
@@ -925,11 +922,24 @@
       }
     } catch (error) {
       if (isStale()) return;
+      shelterSignature = null;
       console.error("Gagal memuat data faskes fallback Overpass:", error);
       setStatus("error", "Gagal memuat titik evakuasi/faskes (Overpass API)");
       if (notify) notify("Gagal memuat data faskes. Coba lagi nanti.");
     }
   }
+
+  function signatureOf(points) {
+    return points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).sort().join("|");
+  }
+
+  /* Muat faskes hanya jika titik bencana berubah atau pemuatan sebelumnya gagal */
+  window.refreshShelterData = function refreshShelterData(map) {
+    if (signatureOf(getActiveNonEarthquakeDisasterPoints().points) === shelterSignature) {
+      return Promise.resolve();
+    }
+    return window.loadShelterData(map);
+  };
 
   window.loadShelterData = async function loadShelterData(map) {
     const requestId = ++shelterRequestId;
@@ -943,6 +953,7 @@
 
     const notify = typeof window.showToast === "function" ? window.showToast : null;
     const { points, overflowCount } = getActiveNonEarthquakeDisasterPoints();
+    shelterSignature = signatureOf(points);
 
     /* Mode tampilan peta HANYA dipakai jika memang tidak ada titik bencana.
        Jika ada titik bencana tetapi Overpass gagal, jangan menampilkan faskes sembarang
@@ -976,6 +987,7 @@
       failedPoints.push(...stage1.failedPoints);
 
       if (stage1.okPoints.length === 0) {
+        shelterSignature = null;
         markCirclesFailed(failedPoints);
         setStatus("error", "Gagal memuat titik evakuasi/faskes (Overpass API)");
         if (notify) notify("Gagal memuat data faskes. Coba lagi nanti.");
@@ -1002,6 +1014,7 @@
       }
 
       markCirclesFailed(failedPoints);
+      if (failedPoints.length > 0) shelterSignature = null;
 
       const notes = [];
       if (failedPoints.length > 0) {
@@ -1016,6 +1029,7 @@
       if (notes.length > 0 && notify) notify(notes.join(" · ") + ".");
     } catch (error) {
       if (isStale()) return;
+      shelterSignature = null;
       console.error("Gagal memuat data faskes Overpass:", error);
       markCirclesFailed(points);
       setStatus("error", "Gagal memuat titik evakuasi/faskes (Overpass API)");
@@ -1024,6 +1038,7 @@
   };
 
   window.removeShelterOverlay = function removeShelterOverlay(map) {
+    shelterSignature = null;
     shelterRequestId++; // batalkan request yang masih berjalan agar tidak muncul setelah layer dimatikan
     if (shelterLayerGroup) map.removeLayer(shelterLayerGroup);
   };

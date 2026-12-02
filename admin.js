@@ -1,230 +1,178 @@
 /* =========================================================
    WebGIS Pemantauan Bencana — Admin Moderation & User Management Panel
+   Hak akses ditegakkan oleh RLS di database (supabase/schema.sql);
+   pengecekan di sini hanya untuk tampilan.
    ========================================================= */
 
 (function () {
-  const SUPABASE_URL = "https://vxynzouszcgnvrjyzivy.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_EtvBeDvLiJmQt537qLQGOw_jv-xHiNA";
-  const REPORTS_ENDPOINT = `${SUPABASE_URL}/rest/v1/reports`;
-  const USERS_ENDPOINT = `${SUPABASE_URL}/rest/v1/app_users`;
+  const $ = (id) => document.getElementById(id);
 
-  function supabaseHeaders() {
-    return {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
-      "Content-Type": "application/json",
-    };
+  const adminBtn = $("adminPanelBtn");
+  const modal = $("adminModal");
+  const closeBtn = $("adminModalClose");
+  const reportsTab = $("tabPendingReports");
+  const usersTab = $("tabManageUsers");
+  const reportsList = $("adminPendingList");
+  const usersList = $("adminUsersList");
+
+  function toast(message) {
+    if (typeof window.showToast === "function") window.showToast(message);
   }
 
-  // Cek status Admin
+  function setModalOpen(open) {
+    modal.classList.toggle("is-open", open);
+    modal.setAttribute("aria-hidden", open ? "false" : "true");
+  }
+
+  function infoBox(text) {
+    return `<div style="padding:15px;text-align:center;color:#666;">${escapeHtml(text)}</div>`;
+  }
+
+  // Tampilkan tombol panel hanya untuk admin
   window.checkAdminStatus = function checkAdminStatus() {
-    const role = sessionStorage.getItem("user_role");
-    const adminBtn = document.getElementById("adminPanelBtn");
-    if (adminBtn) {
-      adminBtn.style.display = role === "admin" ? "inline-flex" : "none";
+    const isAdmin = typeof window.isAdmin === "function" && window.isAdmin();
+    adminBtn.style.display = isAdmin ? "inline-flex" : "none";
+    if (!isAdmin) {
+      setModalOpen(false);
+      reportsList.innerHTML = "";
+      usersList.innerHTML = "";
     }
   };
 
-  // Switch Tab Admin (Moderasi Laporan <-> Kelola Pengguna)
-  window.switchAdminTab = function switchAdminTab(tabName) {
-    const reportsTab = document.getElementById("tabPendingReports");
-    const usersTab = document.getElementById("tabManageUsers");
-    const reportsList = document.getElementById("adminPendingList");
-    const usersList = document.getElementById("adminUsersList");
-
-    if (!reportsTab || !usersTab || !reportsList || !usersList) return;
-
-    if (tabName === "reports") {
-      reportsTab.classList.add("is-active");
-      usersTab.classList.remove("is-active");
-      reportsList.style.display = "flex";
-      usersList.style.display = "none";
-      loadPendingReportsList();
-    } else {
-      usersTab.classList.add("is-active");
-      reportsTab.classList.remove("is-active");
-      reportsList.style.display = "none";
-      usersList.style.display = "flex";
-      loadUsersList();
-    }
-  };
+  function switchAdminTab(tabName) {
+    const showReports = tabName === "reports";
+    reportsTab.classList.toggle("is-active", showReports);
+    usersTab.classList.toggle("is-active", !showReports);
+    reportsList.style.display = showReports ? "flex" : "none";
+    usersList.style.display = showReports ? "none" : "flex";
+    if (showReports) loadPendingReportsList();
+    else loadUsersList();
+  }
 
   /* ---------- MODERASI LAPORAN ---------- */
-  async function fetchPendingReports() {
-    const response = await fetch(`${REPORTS_ENDPOINT}?status=eq.pending`, {
-      method: "GET",
-      headers: supabaseHeaders(),
-    });
-    if (!response.ok) return [];
-    return await response.json();
+  function reportCard(item) {
+    const photo = item.photo_url && /^https:\/\//i.test(item.photo_url)
+      ? `<a href="${escapeHtml(item.photo_url)}" target="_blank" rel="noopener"><img src="${escapeHtml(item.photo_url)}" alt="Foto laporan" style="width:100%;max-height:160px;object-fit:cover;border-radius:8px;margin-top:8px;"></a>`
+      : '<div style="font-size:11px;color:#888;margin-top:6px;">(Tanpa Lampiran Foto)</div>';
+
+    return `
+      <div class="admin-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="color:#d32f2f;">🚨 Laporan ${escapeHtml(item.jenis || "Bencana")}</strong>
+          <small style="color:#666;">${escapeHtml(formatWib(item.created_at))}</small>
+        </div>
+        <div style="font-size:13px;margin:6px 0;">${escapeHtml(item.deskripsi || "Tanpa deskripsi")}</div>
+        <div style="font-size:12px;color:#555;"><strong>Pelapor:</strong> ${escapeHtml(item.nama || "Anonim")} (${Number(item.lat).toFixed(4)}, ${Number(item.lng).toFixed(4)})</div>
+        ${photo}
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button type="button" data-id="${escapeHtml(item.id)}" data-status="approved" class="btn-approve">✅ Setujui (Terbitkan)</button>
+          <button type="button" data-id="${escapeHtml(item.id)}" data-status="rejected" class="btn-reject">❌ Tolak</button>
+        </div>
+      </div>
+    `;
   }
-
-  /* admin.js — Perbaikan pada fungsi approveReport */
-window.approveReport = async function approveReport(id) {
-  try {
-    const response = await fetch(`${REPORTS_ENDPOINT}?id=eq.${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: supabaseHeaders(),
-      body: JSON.stringify({ status: "approved" }),
-    });
-
-    if (!response.ok) throw new Error("Gagal menyetujui laporan");
-
-    if (window.showToast) window.showToast("✅ Laporan berhasil disetujui & diterbitkan ke peta!");
-    loadPendingReportsList();
-
-    // 1. Refresh titik bencana di peta
-    if (typeof window.refreshReportsFromServer === "function") {
-      await window.refreshReportsFromServer();
-    }
-
-    // 2. OTOMATIS TARIK FASKES TERDEKAT (5 km) UNTUK TITIK BENCANA BARU
-    if (typeof window.loadShelterData === "function" && window.mapRef) {
-      await window.loadShelterData(window.mapRef);
-    }
-  } catch (err) {
-    alert(err.message);
-  }
-};
-
-  window.rejectReport = async function rejectReport(id) {
-    if (!confirm("Apakah Anda yakin ingin menolak & menghapus laporan ini?")) return;
-
-    try {
-      const response = await fetch(`${REPORTS_ENDPOINT}?id=eq.${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: supabaseHeaders(),
-        body: JSON.stringify({ status: "rejected" }),
-      });
-
-      if (!response.ok) throw new Error("Gagal menolak laporan");
-
-      if (window.showToast) window.showToast("❌ Laporan ditolak");
-      loadPendingReportsList();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
 
   async function loadPendingReportsList() {
-    const container = document.getElementById("adminPendingList");
-    if (!container) return;
+    reportsList.innerHTML = infoBox("Memuat laporan pending...");
+    const { data, error } = await window.sb
+      .from("reports")
+      .select("*")
+      .eq("status", "pending")
+      .order("created_at", { ascending: true });
 
-    container.innerHTML = '<div style="padding:15px;text-align:center;">Memuat laporan pending...</div>';
-    const pendingList = await fetchPendingReports();
+    if (error) {
+      console.error("Gagal memuat laporan pending:", error);
+      reportsList.innerHTML = infoBox("Gagal memuat laporan. Coba buka ulang panel.");
+      return;
+    }
+    reportsList.innerHTML = data.length
+      ? data.map(reportCard).join("")
+      : infoBox("🎉 Tidak ada laporan pending yang perlu diverifikasi.");
+  }
 
-    if (pendingList.length === 0) {
-      container.innerHTML = '<div style="padding:20px;text-align:center;color:#666;">🎉 Tidak ada laporan pending yang perlu diverifikasi.</div>';
+  async function moderateReport(id, status, button) {
+    if (status === "rejected" && !confirm("Apakah Anda yakin ingin menolak laporan ini?")) return;
+    button.disabled = true;
+
+    const { data, error } = await window.sb.from("reports").update({ status }).eq("id", id).select("id");
+    if (error || !data.length) {
+      console.error("Gagal memoderasi laporan:", error);
+      button.disabled = false;
+      toast("Gagal memproses laporan. Pastikan akunmu admin.");
       return;
     }
 
-    container.innerHTML = pendingList
-      .map((item) => {
-        const photo = item.photo_url
-          ? `<img src="${item.photo_url}" style="width:100%;max-height:160px;object-fit:cover;border-radius:8px;margin-top:8px;" onclick="window.open('${item.photo_url}', '_blank')">`
-          : '<div style="font-size:11px;color:#888;margin-top:6px;">(Tanpa Lampiran Foto)</div>';
-
-        return `
-          <div class="admin-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="color:#d32f2f;">🚨 Laporan ${item.jenis || "Bencana"}</strong>
-              <small style="color:#666;">${new Date(item.created_at).toLocaleString("id-ID")}</small>
-            </div>
-            <div style="font-size:13px;margin:6px 0;">${item.deskripsi || "Tanpa deskripsi"}</div>
-            <div style="font-size:12px;color:#555;"><strong>Pelapor:</strong> ${item.nama || "Anonim"} (${item.lat.toFixed(4)}, ${item.lng.toFixed(4)})</div>
-            ${photo}
-            <div style="display:flex;gap:8px;margin-top:10px;">
-              <button onclick="approveReport('${item.id}')" class="btn-approve">✅ Setujui (Terbitkan)</button>
-              <button onclick="rejectReport('${item.id}')" class="btn-reject">❌ Tolak</button>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+    toast(status === "approved" ? "✅ Laporan disetujui & diterbitkan ke peta!" : "❌ Laporan ditolak");
+    loadPendingReportsList();
+    // Titik baru otomatis memicu pencarian faskes terdekat
+    if (status === "approved") window.refreshReportsFromServer();
   }
 
   /* ---------- KELOLA PENGGUNA ---------- */
-  async function fetchAllUsers() {
-    const response = await fetch(`${USERS_ENDPOINT}?select=id,username,role`, {
-      method: "GET",
-      headers: supabaseHeaders(),
-    });
-    if (!response.ok) return [];
-    return await response.json();
+  function userCard(user, selfId) {
+    const isAdminRole = user.role === "admin";
+    const action = user.id === selfId
+      ? '<small style="color:#666;">Akun kamu</small>'
+      : `<button type="button" data-user="${escapeHtml(user.id)}" data-role="${isAdminRole ? "user" : "admin"}" style="background:${isAdminRole ? "#f5a623" : "#2e7d32"};color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">${isAdminRole ? "Demote ke User" : "Jadikan Admin"}</button>`;
+
+    return `
+      <div class="admin-card" style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <strong>👤 ${escapeHtml(user.username)}</strong>
+          <span style="font-size:11px;padding:2px 8px;border-radius:10px;margin-left:6px;background:${isAdminRole ? "#e8f5e9" : "#f1f5f9"};color:${isAdminRole ? "#2e7d32" : "#475569"};font-weight:bold;">${escapeHtml(user.role.toUpperCase())}</span>
+        </div>
+        <div>${action}</div>
+      </div>
+    `;
   }
 
   async function loadUsersList() {
-    const container = document.getElementById("adminUsersList");
-    if (!container) return;
+    usersList.innerHTML = infoBox("Memuat daftar pengguna...");
+    const { data, error } = await window.sb.from("profiles").select("id, username, role").order("username");
 
-    container.innerHTML = '<div style="padding:15px;text-align:center;">Memuat daftar pengguna...</div>';
-    const users = await fetchAllUsers();
-
-    if (users.length === 0) {
-      container.innerHTML = '<div style="padding:15px;text-align:center;">Tidak ada pengguna terdaftar.</div>';
+    if (error) {
+      console.error("Gagal memuat pengguna:", error);
+      usersList.innerHTML = infoBox("Gagal memuat daftar pengguna.");
       return;
     }
-
-    container.innerHTML = users
-      .map((u) => {
-        const isAdminRole = u.role === "admin";
-        return `
-          <div class="admin-card" style="display:flex;justify-content:space-between;align-items:center;">
-            <div>
-              <strong>👤 ${u.username}</strong>
-              <span style="font-size:11px;padding:2px 8px;border-radius:10px;margin-left:6px;background:${isAdminRole ? '#e8f5e9' : '#f1f5f9'};color:${isAdminRole ? '#2e7d32' : '#475569'};font-weight:bold;">
-                ${u.role.toUpperCase()}
-              </span>
-            </div>
-            <div>
-              ${
-                isAdminRole
-                  ? `<button onclick="toggleUserRole('${u.id}', 'user')" style="background:#f5a623;color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">Demote ke User</button>`
-                  : `<button onclick="toggleUserRole('${u.id}', 'admin')" style="background:#2e7d32;color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">Jadikan Admin</button>`
-              }
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+    const self = window.getCurrentUser();
+    usersList.innerHTML = data.map((user) => userCard(user, self && self.id)).join("");
   }
 
-  window.toggleUserRole = async function toggleUserRole(userId, newRole) {
-    try {
-      const response = await fetch(`${USERS_ENDPOINT}?id=eq.${encodeURIComponent(userId)}`, {
-        method: "PATCH",
-        headers: supabaseHeaders(),
-        body: JSON.stringify({ role: newRole }),
-      });
+  async function changeRole(userId, role, button) {
+    if (!confirm(`Ubah peran pengguna ini menjadi ${role.toUpperCase()}?`)) return;
+    button.disabled = true;
 
-      if (!response.ok) throw new Error("Gagal mengubah peran pengguna");
-
-      if (window.showToast) window.showToast(`✅ Peran berhasil diubah menjadi ${newRole.toUpperCase()}`);
-      loadUsersList();
-    } catch (err) {
-      alert(err.message);
+    const { data, error } = await window.sb.from("profiles").update({ role }).eq("id", userId).select("id");
+    if (error || !data.length) {
+      console.error("Gagal mengubah peran:", error);
+      button.disabled = false;
+      toast("Gagal mengubah peran pengguna.");
+      return;
     }
-  };
+    toast(`✅ Peran berhasil diubah menjadi ${role.toUpperCase()}`);
+    loadUsersList();
+  }
 
   /* ---------- Event Listeners ---------- */
-  document.addEventListener("DOMContentLoaded", () => {
-    window.checkAdminStatus();
-
-    const adminBtn = document.getElementById("adminPanelBtn");
-    const adminModal = document.getElementById("adminModal");
-    const adminCloseBtn = document.getElementById("adminModalClose");
-
-    if (adminBtn && adminModal) {
-      adminBtn.addEventListener("click", () => {
-        adminModal.classList.add("is-open");
-        window.switchAdminTab("reports");
-      });
-    }
-
-    if (adminCloseBtn && adminModal) {
-      adminCloseBtn.addEventListener("click", () => {
-        adminModal.classList.remove("is-open");
-      });
-    }
+  adminBtn.addEventListener("click", () => {
+    setModalOpen(true);
+    switchAdminTab("reports");
   });
+  closeBtn.addEventListener("click", () => setModalOpen(false));
+  modal.addEventListener("click", (event) => {
+    if (event.target === modal) setModalOpen(false);
+  });
+  reportsTab.addEventListener("click", () => switchAdminTab("reports"));
+  usersTab.addEventListener("click", () => switchAdminTab("users"));
+  reportsList.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-status]");
+    if (button) moderateReport(button.dataset.id, button.dataset.status, button);
+  });
+  usersList.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-role]");
+    if (button) changeRole(button.dataset.user, button.dataset.role, button);
+  });
+
+  window.checkAdminStatus();
 })();
