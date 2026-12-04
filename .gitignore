@@ -1,0 +1,40 @@
+# =========================================================
+# DeepSeek Kit — perkakas internal, JANGAN diunggah ke repo publik
+# =========================================================
+deepseek-kit/
+skema.json
+masalah.txt
+out/
+
+# =========================================================
+# Rahasia dan kredensial
+# =========================================================
+.env
+.env.*
+*.env
+!.env.example
+config.local.js
+*.pem
+*.key
+*.p12
+*.pfx
+service-role*.js
+*.secret*
+
+# =========================================================
+# Berkas pribadi / tidak dipakai aplikasi
+# =========================================================
+*.log
+*.bak
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# =========================================================
+# Editor & tooling
+# =========================================================
+.vscode/
+.idea/
+node_modules/

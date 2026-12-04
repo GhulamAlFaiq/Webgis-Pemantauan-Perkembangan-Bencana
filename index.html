@@ -3,12 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WebGIS Pemantauan Bencana Indonesia</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://server.arcgisonline.com https://unpkg.com https://vxynzouszcgnvrjyzivy.supabase.co; connect-src 'self' https://vxynzouszcgnvrjyzivy.supabase.co https://data.petabencana.id https://data.bmkg.go.id https://api.open-meteo.com https://overpass.kumi.systems https://overpass.private.coffee https://maps.mail.ru https://overpass-api.de; object-src 'none'; base-uri 'self'; form-action 'self'" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>WebGIS Pemantauan Bencana Jawa Tengah</title>
+
+  <!-- Preconnect: CDN, tile server, dan Supabase -->
+  <link rel="preconnect" href="https://unpkg.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="preconnect" href="https://server.arcgisonline.com" crossorigin />
+  <link rel="preconnect" href="https://vxynzouszcgnvrjyzivy.supabase.co" crossorigin />
 
   <!-- Leaflet CSS -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" integrity="sha256-YU3qCpj/P06tdPBJGPax0bm6Q1wltfwjsho5TR4+TYc=" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" integrity="sha256-YSWCMtmNZNwqex4CEw1nQhvFub2lmU7vcCKP+XVwwXA=" crossorigin="anonymous" />
 
   <!-- Google Fonts & FontAwesome -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -25,7 +33,7 @@
     .navbar__actions { display: flex; align-items: center; gap: 18px; flex-shrink: 0; }
     .auth-area { display: flex; align-items: center; }
     .auth-user { display: flex; align-items: center; gap: 10px; }
-    .auth-user[hidden], .auth-form[hidden], .auth-message[hidden], #authOpenBtn[hidden] { display: none; }
+    .auth-user[hidden], .auth-message[hidden], #authOpenBtn[hidden] { display: none; }
     .auth-btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: var(--radius-sm, 10px); font-family: var(--font-base, inherit); font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: filter 0.15s, background 0.15s, border-color 0.15s; }
     .auth-btn--login { background: var(--color-accent, #ff6b35); color: #fff; border: none; box-shadow: 0 4px 12px rgba(255, 107, 53, 0.3); }
     .auth-btn--login:hover { filter: brightness(1.07); }
@@ -41,11 +49,22 @@
     .auth-message { margin: 0 0 12px; padding: 9px 12px; border-radius: var(--radius-sm, 10px); font-size: 12.5px; font-weight: 600; line-height: 1.4; }
     .auth-message--error { background: rgba(228, 72, 60, 0.1); color: #b3291f; border: 1px solid rgba(228, 72, 60, 0.3); }
     .auth-message--success { background: rgba(34, 166, 153, 0.12); color: #146d64; border: 1px solid rgba(34, 166, 153, 0.35); }
+    .google-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 11px 16px; background: #fff; color: #1f2937; border: 1px solid #dadce0; border-radius: var(--radius-sm, 10px); font-family: var(--font-base, inherit); font-size: 14px; font-weight: 600; cursor: pointer; transition: background 0.15s, box-shadow 0.15s; }
+    .google-btn:hover { background: #f8f9fa; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+    .google-btn:disabled { opacity: 0.6; cursor: default; }
+    .auth-explanation { font-size: 12.5px; color: var(--color-text-muted, #64748b); line-height: 1.5; margin: 0 0 14px; }
+    .checkbox-label { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px; font-weight: 600; }
+    .checkbox-label input { width: 16px; height: 16px; cursor: pointer; }
     @media (max-width: 720px) {
-      .navbar__actions { gap: 10px; }
+      .navbar__actions { gap: 8px; }
       .auth-btn__text { display: none; }
       .auth-btn { padding: 8px 11px; }
-      .auth-user__name { max-width: 90px; }
+      .auth-user__name { max-width: 76px; }
+      /* Panel Moderasi tetap rapi di layar sempit */
+      .btn-admin-panel { padding: 7px 9px; margin-right: 4px; font-size: 11px; }
+      .btn-admin-panel .btn-admin-panel__text { display: none; }
+      .modal { max-height: 92vh; overflow-y: auto; }
+      .modal__body { max-height: none; }
     }
   </style>
 </head>
@@ -56,14 +75,15 @@
     <div class="navbar__brand">
       <i class="fa-solid fa-triangle-exclamation navbar__logo"></i>
       <div class="navbar__title-group">
-        <h1 class="navbar__title">WebGIS Pemantauan Bencana Indonesia</h1>
-        <span class="navbar__subtitle">Spatiotemporal Disaster Monitoring — Indonesia</span>
+        <h1 class="navbar__title">WebGIS Pemantauan Bencana Jawa Tengah</h1>
+        <span class="navbar__subtitle">Pemantauan Bencana Spasial-Temporal — Jawa Tengah</span>
       </div>
     </div>
     <div class="navbar__actions">
       <div class="navbar__status">
         <button id="adminPanelBtn" class="btn-admin-panel" style="display: none;">
-          <i class="fa-solid fa-shield-halved"></i> Panel Moderasi
+          <i class="fa-solid fa-shield-halved"></i>
+          <span class="btn-admin-panel__text">Panel Moderasi</span>
         </button>
         <span class="status-dot" aria-hidden="true"></span>
         <span id="lastUpdated">Data termutakhir: —</span>
@@ -72,7 +92,7 @@
       <div id="authArea" class="auth-area">
         <button type="button" id="authOpenBtn" class="auth-btn auth-btn--login">
           <i class="fa-solid fa-right-to-bracket"></i>
-          <span class="auth-btn__text">Login / Daftar</span>
+          <span class="auth-btn__text">Masuk</span>
         </button>
         <div id="authUser" class="auth-user" hidden>
           <span class="auth-user__name">
@@ -165,16 +185,23 @@
           </li>
           <li class="layer-item">
             <label class="layer-item__label">
+              <input type="checkbox" class="layer-item__checkbox" data-layer="other" checked />
+              <i class="fa-solid fa-circle-exclamation layer-item__icon layer-item__icon--warning"></i>
+              <span>Jenis Lainnya</span>
+            </label>
+          </li>
+          <li class="layer-item">
+            <label class="layer-item__label">
               <input type="checkbox" class="layer-item__checkbox" data-layer="gempa" checked />
               <i class="fa-solid fa-satellite-dish layer-item__icon layer-item__icon--danger"></i>
-              <span>Gempa Dirasakan (BMKG)</span>
+              <span>Gempa Dirasakan (BMKG — Nasional)</span>
             </label>
           </li>
           <li class="layer-item">
             <label class="layer-item__label">
               <input type="checkbox" id="chk-shelter" class="layer-item__checkbox" data-layer="shelter" checked />
               <i class="fa-solid fa-house-medical layer-item__icon layer-item__icon--safe"></i>
-              <span>Titik Evakuasi</span>
+              <span>Faskes Terdekat</span>
             </label>
           </li>
         </ul>
@@ -260,12 +287,14 @@
 
         <div class="form-group">
           <label for="reportPhoto">Foto Bencana (Maksimal 4 MB)</label>
-          <input type="file" id="reportPhoto" accept="image/*">
+          <input type="file" id="reportPhoto" accept="image/jpeg,image/png,image/webp">
         </div>
 
         <div class="form-group">
-          <label for="reportName">Nama Pelapor</label>
-          <input type="text" id="reportName" name="reporterName" placeholder="Anonim" />
+          <label class="checkbox-label">
+            <input type="checkbox" id="reportAnonymous" name="isAnonymous" />
+            <span>Kirim sebagai Anonim</span>
+          </label>
         </div>
 
         <div class="modal__actions">
@@ -278,125 +307,81 @@
     </div>
   </div>
 
-  <!-- ===== Admin Moderation Modal ===== -->
+  <!-- ===== Admin Moderation Modal (satu, di luar auth modal) ===== -->
   <div id="adminModal" class="modal-overlay" aria-hidden="true">
-    <div class="modal" role="dialog" style="width: 520px;">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle" style="width: 580px;">
       <div class="modal__header">
-        <h2 class="modal__title"><i class="fa-solid fa-shield-halved"></i> Panel Moderasi Admin</h2>
-        <button type="button" id="adminModalClose" class="icon-btn"><i class="fa-solid fa-xmark"></i></button>
+        <h2 id="adminModalTitle" class="modal__title">
+          <i class="fa-solid fa-shield-halved"></i> Panel Moderasi Admin
+        </h2>
+        <button type="button" id="adminModalClose" class="icon-btn" aria-label="Tutup">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
       </div>
-      <div id="adminPendingList" class="modal__body" style="gap: 12px; max-height: 70vh; overflow-y: auto;">
-        <!-- Cards pending dimuat via admin.js -->
+
+      <!-- Navigation Tab Admin -->
+      <div class="auth-tabs" style="margin-bottom: 12px;">
+        <button type="button" id="tabPendingReports" class="auth-tab is-active">
+          🚨 Moderasi Laporan
+        </button>
+        <button type="button" id="tabManageUsers" class="auth-tab">
+          👥 Kelola Pengguna
+        </button>
+      </div>
+
+      <!-- Area Moderasi Laporan Bencana -->
+      <div id="adminPendingList" class="modal__body" style="gap: 12px; max-height: 60vh; overflow-y: auto;">
+        <!-- Dimuat via admin.js -->
+      </div>
+
+      <!-- Area Kelola Pengguna (Default Hidden) -->
+      <div id="adminUsersList" class="modal__body" style="display:none; gap: 10px; max-height: 60vh; overflow-y: auto;">
+        <!-- Dimuat via admin.js -->
       </div>
     </div>
   </div>
-  
-  <!-- Auth Modal -->
+
+  <!-- ===== Auth Modal (masuk dengan Google) ===== -->
   <div id="authModal" class="modal-overlay" aria-hidden="true">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
       <div class="modal__header">
         <h2 id="authModalTitle" class="modal__title">
-          <i class="fa-solid fa-user-lock"></i> Akun Pengguna
+          <i class="fa-solid fa-user-lock"></i> Masuk
         </h2>
         <button type="button" id="authModalClose" class="icon-btn" aria-label="Tutup">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
 
-      <div class="auth-tabs" role="tablist">
-        <button type="button" class="auth-tab is-active" role="tab" aria-selected="true" data-auth-tab="login">Login</button>
-        <button type="button" class="auth-tab" role="tab" aria-selected="false" data-auth-tab="signup">Daftar</button>
-      </div>
-
       <div class="modal__body">
         <p id="authMessage" class="auth-message" role="alert" hidden></p>
-
-        <!-- Login -->
-        <form id="loginForm" class="auth-form" autocomplete="on">
-          <div class="form-group">
-            <label for="loginUsername">Username</label>
-            <input type="text" id="loginUsername" name="username" autocomplete="username" required />
-          </div>
-          <div class="form-group">
-            <label for="loginPassword">Password</label>
-            <input type="password" id="loginPassword" name="password" autocomplete="current-password" required />
-          </div>
-          <div class="modal__actions">
-            <button type="submit" id="loginSubmitBtn" class="btn btn--primary">
-              <i class="fa-solid fa-right-to-bracket"></i> Login
-            </button>
-          </div>
-        </form>
-
-        <!-- index.html — Perbarui Form Signup di Auth Modal -->
-<form id="signupForm" class="auth-form" autocomplete="on" hidden>
-  <div class="form-group">
-    <label for="signupUsername">Username</label>
-    <input type="text" id="signupUsername" name="username" autocomplete="username" minlength="3" maxlength="30" placeholder="3–30 karakter" required />
-  </div>
-  <div class="form-group">
-    <label for="signupPassword">Password</label>
-    <input type="password" id="signupPassword" name="password" autocomplete="new-password" minlength="6" placeholder="Minimal 6 karakter" required />
-  </div>
-  
-  <!-- BISA ISI KODE INI JIKA INGIN DAFTAR SEBAGAI ADMIN -->
-  <div class="form-group">
-    <label for="signupAdminCode">Kode Akses Admin <small style="color:#888;font-weight:normal;">(Opsional)</small></label>
-    <input type="password" id="signupAdminCode" name="adminCode" placeholder="Masukkan kode rahasia jika Anda Admin" />
-  </div>
-
-  <div class="modal__actions">
-    <button type="submit" id="signupSubmitBtn" class="btn btn--primary">
-      <i class="fa-solid fa-user-plus"></i> Daftar
-    </button>
-  </div>
-</form>
-
-<!-- index.html — Perbarui Modal Admin (Tambahkan Tab Kelola Pengguna) -->
-<div id="adminModal" class="modal-overlay" aria-hidden="true">
-  <div class="modal" role="dialog" style="width: 580px;">
-    <div class="modal__header">
-      <h2 class="modal__title"><i class="fa-solid fa-shield-halved"></i> Panel Moderasi Admin</h2>
-      <button type="button" id="adminModalClose" class="icon-btn"><i class="fa-solid fa-xmark"></i></button>
-    </div>
-
-    <!-- Navigation Tab Admin -->
-    <div class="auth-tabs" style="margin-bottom: 12px;">
-      <button type="button" id="tabPendingReports" class="auth-tab is-active" onclick="switchAdminTab('reports')">
-        🚨 Moderasi Laporan
-      </button>
-
-      <button type="button" id="tabManageUsers" class="auth-tab" onclick="switchAdminTab('users')">
-        👥 Kelola Pengguna
-      </button>
-    </div>
-
-    <!-- Area Moderasi Laporan Bencana -->
-    <div id="adminPendingList" class="modal__body" style="gap: 12px; max-height: 60vh; overflow-y: auto;">
-      <!-- Dimuat via admin.js -->
-    </div>
-
-    <!-- Area Kelola Pengguna (Default Hidden) -->
-    <div id="adminUsersList" class="modal__body" style="display:none; gap: 10px; max-height: 60vh; overflow-y: auto;">
-      <!-- Dimuat via admin.js -->
+        <p class="auth-explanation">
+          Kami hanya memakai nama dan email akun Google kamu untuk identitas pelapor dan moderasi.
+        </p>
+        <button type="button" id="googleSignInBtn" class="google-btn">
+          Masuk dengan Google
+        </button>
+      </div>
     </div>
   </div>
-</div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" aria-live="polite"></div>
 
-  <!-- Leaflet & Turf JS -->
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+  <!-- Leaflet & MarkerCluster (CDN ber-integrity) -->
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script defer src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" integrity="sha256-Hk4dIpcqOSb0hZjgyvFOP+cEmDXUKKNE/tT542ZbNQg=" crossorigin="anonymous"></script>
 
-  <!-- App scripts -->
-  <script src="api.js"></script>
-  <script src="report.js"></script>
-  <script src="stats.js"></script>
-  <script src="map.js"></script>
-  <script src="auth.js"></script>
-  <script src="admin.js"></script>
+  <!-- Supabase JS + konfigurasi -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js" integrity="sha384-A97u3Qnt9GZHURO9YJZRe7VQgGUeFzcv6I1oIGnUTxQrCxnpQMwR0/G8F2zt9abZ" crossorigin="anonymous"></script>
+  <script defer src="config.js"></script>
+
+  <!-- App scripts (urutan tetap) -->
+  <script defer src="api.js"></script>
+  <script defer src="report.js"></script>
+  <script defer src="stats.js"></script>
+  <script defer src="map.js"></script>
+  <script defer src="auth.js"></script>
+  <script defer src="admin.js"></script>
 </body>
 </html>

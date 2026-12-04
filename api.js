@@ -1,6 +1,6 @@
 /* =========================================================
-   WebGIS Pemantauan Bencana Indonesia — Multi-API Data Layer
-   Sources: PetaBencana.id + BMKG TEWS + Overpass API (OSM)
+   WebGIS Pemantauan Bencana Jawa Tengah — Multi-API Data Layer
+   Sources: PetaBencana.id (admin=ID-JT) + BMKG TEWS (nasional) + Overpass API (OSM)
 
    Fungsi publik (tidak berubah):
      window.loadPetaBencanaData(map)
@@ -48,6 +48,19 @@
   const STALE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // data cache dipakai maks. 24 jam saat API gagal
   const OVERPASS_CACHE_TTL_MS = 15 * 60 * 1000; // hasil Overpass dianggap segar 15 menit
   const CACHE_PREFIX = "webgis:";
+
+  /* B6: waktu data terakhir BERHASIL diambil, dipakai kartu "Update Terakhir".
+     Tidak dipakai untuk mencatat waktu render. */
+  let lastDataUpdate = null;
+
+  function markDataUpdated(stale) {
+    lastDataUpdate = { at: Date.now(), stale: !!stale };
+  }
+
+  window.markDataUpdated = markDataUpdated;
+  window.getLastDataUpdate = function getLastDataUpdate() {
+    return lastDataUpdate;
+  };
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -259,7 +272,8 @@
     setStatus("loading", "Memuat data bencana...");
 
     if (!clusterGroup) {
-      clusterGroup = L.markerClusterGroup();
+      /* P3: chunkedLoading agar penambahan banyak marker tidak membekukan UI */
+      clusterGroup = L.markerClusterGroup({ chunkedLoading: true });
       clusterGroup.addTo(map);
     }
 
@@ -289,7 +303,10 @@
       /* Ganti marker lama hanya setelah data baru siap (tidak berkedip) */
       clusterGroup.clearLayers();
       allMarkers = nextMarkers;
-      clusterGroup.addLayers(allMarkers.map((entry) => entry.marker));
+      markDataUpdated(result.stale);
+
+      /* B4: setelah muat ulang, filter aktif tetap dihormati */
+      window.filterPetaBencanaData();
 
       if (result.stale) {
         setStatus(
@@ -313,21 +330,40 @@
     return pbLoadingPromise;
   };
 
+  /* B2: jenis tanpa checkbox sendiri (fire, haze, volcano, disaster, ...)
+     dikendalikan checkbox "Lainnya", jadi tidak hilang permanen. */
+  function isEntryVisible(entry) {
+    if (typeof window.isDisasterTypeVisible === "function") {
+      return window.isDisasterTypeVisible(entry.type);
+    }
+    return true;
+  }
+
   window.filterPetaBencanaData = function filterPetaBencanaData(selectedTypes) {
     if (!clusterGroup) return;
-    clusterGroup.clearLayers();
+
+    const usePredicate = typeof window.isDisasterTypeVisible === "function";
     const visibleMarkers = allMarkers
-      .filter((entry) => selectedTypes.includes(entry.type))
+      .filter((entry) => {
+        if (usePredicate) return window.isDisasterTypeVisible(entry.type);
+        if (!selectedTypes) return true;
+        return selectedTypes.includes(entry.type);
+      })
       .map((entry) => entry.marker);
+
+    clusterGroup.clearLayers();
     clusterGroup.addLayers(visibleMarkers);
   };
 
+  /* B3: hanya titik yang lolos filter layer. Dipakai statistik dan buffer faskes. */
   window.getPetaBencanaReports = function getPetaBencanaReports() {
-    return allMarkers.map((entry) => ({
-      type: entry.type,
-      latlng: entry.marker.getLatLng(),
-      createdAt: entry.createdAt || null,
-    }));
+    return allMarkers
+      .filter(isEntryVisible)
+      .map((entry) => ({
+        type: entry.type,
+        latlng: entry.marker.getLatLng(),
+        createdAt: entry.createdAt || null,
+      }));
   };
 
   /* ---------- BMKG TEWS Layer ---------- */
@@ -372,9 +408,9 @@
     `;
   }
 
-  async function doLoadBmkg(map) {
+  async function doLoadBmkg(map, force) {
     if (!bmkgLayerGroup) bmkgLayerGroup = L.layerGroup();
-    if (bmkgDataLoaded) {
+    if (bmkgDataLoaded && !force) {
       bmkgLayerGroup.addTo(map);
       return;
     }
@@ -399,16 +435,21 @@
       });
 
       bmkgDataLoaded = true;
-      bmkgLayerGroup.addTo(map);
+      markDataUpdated(result.stale);
+
+      /* Jangan tampilkan kembali jika checkbox layer gempa sedang dimatikan */
+      const gempaCheckbox = document.querySelector('[data-layer="gempa"]');
+      if (!gempaCheckbox || gempaCheckbox.checked) bmkgLayerGroup.addTo(map);
     } catch (error) {
       console.error("Gagal memuat data BMKG:", error);
       setStatus("error", "Gagal memuat titik gempa BMKG");
     }
   }
 
-  window.loadBmkgData = function loadBmkgData(map) {
+  window.loadBmkgData = function loadBmkgData(map, options) {
+    const force = !!(options && options.force);
     if (bmkgLoadingPromise) return bmkgLoadingPromise;
-    bmkgLoadingPromise = doLoadBmkg(map).finally(() => {
+    bmkgLoadingPromise = doLoadBmkg(map, force).finally(() => {
       bmkgLoadingPromise = null;
     });
     return bmkgLoadingPromise;
@@ -456,6 +497,7 @@
   const EARTHQUAKE_EXCLUDED_TYPES = ["gempa", "earthquake", "prep"];
 
   let shelterLayerGroup = null;
+  let activeBufferCircles = []; // lingkaran buffer yang sedang tampil (B8)
   const renderedShelterKeys = new Set(); // cegah marker faskes dobel antar-pencarian
   let shelterRequestId = 0; // penanda request terbaru, request lama dibuang
   const overpassInflight = new Map();
@@ -475,8 +517,18 @@
     return R * c;
   }
 
-  function getActiveNonEarthquakeDisasterPoints() {
-    const points = [];
+  /* B8: true jika titik klik berada di dalam salah satu lingkaran buffer faskes */
+  window.isInsideActiveShelterBuffer = function isInsideActiveShelterBuffer(latlng) {
+    if (!latlng) return false;
+    return activeBufferCircles.some((circle) => {
+      const center = circle.getLatLng();
+      const radiusM = circle.getRadius();
+      if (!center || !radiusM) return false;
+      return getDistanceInKm(latlng.lat, latlng.lng, center.lat, center.lng) * 1000 <= radiusM;
+    });
+  };
+
+  function getActiveNonEarthquakeDisasterPoints() {    const points = [];
 
     if (typeof window.getPetaBencanaReports === "function") {
       window.getPetaBencanaReports().forEach((entry) => {
@@ -785,6 +837,9 @@
           ${escapeHtml(typeLabel)}
         </div>
         ${distLabel}
+        <div style="font-size:11px;color:#8a6d3b;background:#fcf8e3;border:1px solid #faebcc;border-radius:6px;padding:5px 7px;margin:4px 0 6px;line-height:1.35;">
+          Catatan: ini fasilitas kesehatan terdekat dari OpenStreetMap, bukan titik evakuasi resmi.
+        </div>
         <span class="source-badge overpass">🏥 Sumber: OpenStreetMap (Overpass API)</span>
       </div>
     `;
@@ -939,6 +994,7 @@
 
     shelterLayerGroup.clearLayers();
     renderedShelterKeys.clear();
+    activeBufferCircles = [];
     shelterLayerGroup.addTo(map);
 
     const notify = typeof window.showToast === "function" ? window.showToast : null;
@@ -953,7 +1009,8 @@
       return;
     }
 
-    /* Lingkaran awal 5 km; diperbesar per titik sesuai tahapan yang berhasil (8/10/15 km) */
+    /* Lingkaran awal 5 km; diperbesar per titik sesuai tahapan yang berhasil (8/10/15 km).
+       B8: non-interaktif agar tidak menangkap klik peta. */
     points.forEach((point) => {
       point.circle = L.circle([point.lat, point.lng], {
         radius: SHELTER_BASE_RADIUS_M,
@@ -961,7 +1018,9 @@
         weight: 1,
         dashArray: "4, 4",
         fillOpacity: 0.08,
+        interactive: false,
       }).addTo(shelterLayerGroup);
+      activeBufferCircles.push(point.circle);
     });
 
     const perPoint = getSheltersPerPoint(points.length);
@@ -1025,6 +1084,45 @@
 
   window.removeShelterOverlay = function removeShelterOverlay(map) {
     shelterRequestId++; // batalkan request yang masih berjalan agar tidak muncul setelah layer dimatikan
+    activeBufferCircles = [];
     if (shelterLayerGroup) map.removeLayer(shelterLayerGroup);
+  };
+
+  /* =========================================================
+     B5: SATU penjadwal untuk pemuatan faskes.
+     Semua pemanggil (init, refresh laporan, approve, resolve,
+     kedaluwarsa, perubahan filter) masuk ke sini.
+     - Debounce agar tidak ada balapan saat init.
+     - Muat ulang hanya jika himpunan titik berubah.
+     ========================================================= */
+  const SHELTER_SCHEDULE_DELAY_MS = 800;
+  let shelterScheduleTimer = null;
+  let shelterLastSignature = null;
+
+  function computeShelterSignature() {
+    const { points } = getActiveNonEarthquakeDisasterPoints();
+    const checkbox = document.getElementById("chk-shelter");
+    const enabled = !checkbox || checkbox.checked;
+    const parts = points.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)},${p.type}`);
+    return (enabled ? "on" : "off") + "|" + parts.sort().join(";");
+  }
+
+  window.requestShelterRefresh = function requestShelterRefresh(map, options) {
+    const targetMap = map || window.mapRef;
+    if (!targetMap) return;
+
+    const force = !!(options && options.force);
+    clearTimeout(shelterScheduleTimer);
+    shelterScheduleTimer = setTimeout(() => {
+      const signature = computeShelterSignature();
+      if (!force && signature === shelterLastSignature) return;
+      shelterLastSignature = signature;
+      window.loadShelterData(targetMap);
+    }, SHELTER_SCHEDULE_DELAY_MS);
+  };
+
+  /* Dipanggil saat himpunan titik berubah tanpa lewat filter (mis. setelah resolve) */
+  window.invalidateShelterSignature = function invalidateShelterSignature() {
+    shelterLastSignature = null;
   };
 })();

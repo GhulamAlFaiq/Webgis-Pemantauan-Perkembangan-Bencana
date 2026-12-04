@@ -3,29 +3,25 @@
    ========================================================= */
 
 (function () {
-  const SUPABASE_URL = "https://vxynzouszcgnvrjyzivy.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_EtvBeDvLiJmQt537qLQGOw_jv-xHiNA";
-  const REPORTS_ENDPOINT = `${SUPABASE_URL}/rest/v1/reports`;
-  const USERS_ENDPOINT = `${SUPABASE_URL}/rest/v1/app_users`;
-
-  function supabaseHeaders() {
-    return {
-      apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
-      "Content-Type": "application/json",
-    };
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
-  // Cek status Admin
+  /* Cek status Admin (role dari profiles via window.isAdmin()). */
   window.checkAdminStatus = function checkAdminStatus() {
-    const role = sessionStorage.getItem("user_role");
     const adminBtn = document.getElementById("adminPanelBtn");
+    const isAdmin = typeof window.isAdmin === "function" ? window.isAdmin() : false;
     if (adminBtn) {
-      adminBtn.style.display = role === "admin" ? "inline-flex" : "none";
+      adminBtn.style.display = isAdmin ? "inline-flex" : "none";
     }
   };
 
-  // Switch Tab Admin (Moderasi Laporan <-> Kelola Pengguna)
+  /* Switch Tab Admin (Moderasi Laporan <-> Kelola Pengguna). */
   window.switchAdminTab = function switchAdminTab(tabName) {
     const reportsTab = document.getElementById("tabPendingReports");
     const usersTab = document.getElementById("tabManageUsers");
@@ -49,60 +45,60 @@
     }
   };
 
+  function notifyError(err) {
+    const message = (err && err.message) || (err && String(err)) || "Terjadi kesalahan.";
+    if (window.showToast) window.showToast("Gagal: " + message);
+    else alert(message);
+  }
+
   /* ---------- MODERASI LAPORAN ---------- */
   async function fetchPendingReports() {
-    const response = await fetch(`${REPORTS_ENDPOINT}?status=eq.pending`, {
-      method: "GET",
-      headers: supabaseHeaders(),
-    });
-    if (!response.ok) return [];
-    return await response.json();
+    const { data, error } = await window.sb
+      .from("reports")
+      .select("*")
+      .eq("status", "pending")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      console.error("Gagal memuat laporan pending:", error);
+      return [];
+    }
+    return data || [];
   }
 
-  /* admin.js — Perbaikan pada fungsi approveReport */
-window.approveReport = async function approveReport(id) {
-  try {
-    const response = await fetch(`${REPORTS_ENDPOINT}?id=eq.${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: supabaseHeaders(),
-      body: JSON.stringify({ status: "approved" }),
-    });
+  window.approveReport = async function approveReport(id) {
+    try {
+      const { error } = await window.sb.from("reports").update({ status: "approved" }).eq("id", id);
+      if (error) throw new Error(error.message || "Gagal menyetujui laporan");
 
-    if (!response.ok) throw new Error("Gagal menyetujui laporan");
+      if (window.showToast) window.showToast("✅ Laporan berhasil disetujui & diterbitkan ke peta!");
+      loadPendingReportsList();
 
-    if (window.showToast) window.showToast("✅ Laporan berhasil disetujui & diterbitkan ke peta!");
-    loadPendingReportsList();
+      if (typeof window.refreshReportsFromServer === "function") {
+        await window.refreshReportsFromServer();
+      }
 
-    // 1. Refresh titik bencana di peta
-    if (typeof window.refreshReportsFromServer === "function") {
-      await window.refreshReportsFromServer();
+      /* B5: jangan memanggil loadShelterData langsung; pakai penjadwal tunggal */
+      if (typeof window.invalidateShelterSignature === "function") window.invalidateShelterSignature();
+      if (typeof window.requestShelterRefresh === "function") {
+        window.requestShelterRefresh(window.mapRef, { force: true });
+      }
+    } catch (err) {
+      notifyError(err);
     }
-
-    // 2. OTOMATIS TARIK FASKES TERDEKAT (5 km) UNTUK TITIK BENCANA BARU
-    if (typeof window.loadShelterData === "function" && window.mapRef) {
-      await window.loadShelterData(window.mapRef);
-    }
-  } catch (err) {
-    alert(err.message);
-  }
-};
+  };
 
   window.rejectReport = async function rejectReport(id) {
     if (!confirm("Apakah Anda yakin ingin menolak & menghapus laporan ini?")) return;
 
     try {
-      const response = await fetch(`${REPORTS_ENDPOINT}?id=eq.${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: supabaseHeaders(),
-        body: JSON.stringify({ status: "rejected" }),
-      });
-
-      if (!response.ok) throw new Error("Gagal menolak laporan");
+      const { error } = await window.sb.from("reports").update({ status: "rejected" }).eq("id", id);
+      if (error) throw new Error(error.message || "Gagal menolak laporan");
 
       if (window.showToast) window.showToast("❌ Laporan ditolak");
       loadPendingReportsList();
     } catch (err) {
-      alert(err.message);
+      notifyError(err);
     }
   };
 
@@ -111,7 +107,14 @@ window.approveReport = async function approveReport(id) {
     if (!container) return;
 
     container.innerHTML = '<div style="padding:15px;text-align:center;">Memuat laporan pending...</div>';
-    const pendingList = await fetchPendingReports();
+
+    let pendingList;
+    try {
+      pendingList = await fetchPendingReports();
+    } catch (err) {
+      container.innerHTML = '<div style="padding:15px;text-align:center;color:#c0392b;">Gagal memuat laporan pending.</div>';
+      return;
+    }
 
     if (pendingList.length === 0) {
       container.innerHTML = '<div style="padding:20px;text-align:center;color:#666;">🎉 Tidak ada laporan pending yang perlu diverifikasi.</div>';
@@ -121,21 +124,30 @@ window.approveReport = async function approveReport(id) {
     container.innerHTML = pendingList
       .map((item) => {
         const photo = item.photo_url
-          ? `<img src="${item.photo_url}" style="width:100%;max-height:160px;object-fit:cover;border-radius:8px;margin-top:8px;" onclick="window.open('${item.photo_url}', '_blank')">`
+          ? `<a href="${escapeHtml(item.photo_url)}" target="_blank" rel="noopener noreferrer">
+               <img src="${escapeHtml(item.photo_url)}" style="width:100%;max-height:160px;object-fit:cover;border-radius:8px;margin-top:8px;" alt="Foto laporan">
+             </a>`
           : '<div style="font-size:11px;color:#888;margin-top:6px;">(Tanpa Lampiran Foto)</div>';
+
+        const lat = typeof item.lat === "number" ? item.lat : parseFloat(item.lat);
+        const lng = typeof item.lng === "number" ? item.lng : parseFloat(item.lng);
+        const coords = Number.isFinite(lat) && Number.isFinite(lng)
+          ? ` (${lat.toFixed(4)}, ${lng.toFixed(4)})`
+          : "";
+        const created = item.created_at ? new Date(item.created_at).toLocaleString("id-ID") : "-";
 
         return `
           <div class="admin-card">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="color:#d32f2f;">🚨 Laporan ${item.jenis || "Bencana"}</strong>
-              <small style="color:#666;">${new Date(item.created_at).toLocaleString("id-ID")}</small>
+              <strong style="color:#d32f2f;">🚨 Laporan ${escapeHtml(item.jenis || "Bencana")}</strong>
+              <small style="color:#666;">${escapeHtml(created)}</small>
             </div>
-            <div style="font-size:13px;margin:6px 0;">${item.deskripsi || "Tanpa deskripsi"}</div>
-            <div style="font-size:12px;color:#555;"><strong>Pelapor:</strong> ${item.nama || "Anonim"} (${item.lat.toFixed(4)}, ${item.lng.toFixed(4)})</div>
+            <div style="font-size:13px;margin:6px 0;">${escapeHtml(item.deskripsi || "Tanpa deskripsi")}</div>
+            <div style="font-size:12px;color:#555;"><strong>Pelapor:</strong> ${escapeHtml(item.nama || "Anonim")}${coords}</div>
             ${photo}
             <div style="display:flex;gap:8px;margin-top:10px;">
-              <button onclick="approveReport('${item.id}')" class="btn-approve">✅ Setujui (Terbitkan)</button>
-              <button onclick="rejectReport('${item.id}')" class="btn-reject">❌ Tolak</button>
+              <button type="button" class="btn-approve" data-approve="${escapeHtml(item.id)}">✅ Setujui (Terbitkan)</button>
+              <button type="button" class="btn-reject" data-reject="${escapeHtml(item.id)}">❌ Tolak</button>
             </div>
           </div>
         `;
@@ -144,21 +156,21 @@ window.approveReport = async function approveReport(id) {
   }
 
   /* ---------- KELOLA PENGGUNA ---------- */
-  async function fetchAllUsers() {
-    const response = await fetch(`${USERS_ENDPOINT}?select=id,username,role`, {
-      method: "GET",
-      headers: supabaseHeaders(),
-    });
-    if (!response.ok) return [];
-    return await response.json();
-  }
-
   async function loadUsersList() {
     const container = document.getElementById("adminUsersList");
     if (!container) return;
 
     container.innerHTML = '<div style="padding:15px;text-align:center;">Memuat daftar pengguna...</div>';
-    const users = await fetchAllUsers();
+
+    let users;
+    try {
+      const { data, error } = await window.sb.rpc("admin_list_users");
+      if (error) throw new Error(error.message || "Gagal memuat daftar pengguna");
+      users = data || [];
+    } catch (err) {
+      container.innerHTML = `<div style="padding:15px;text-align:center;color:#c0392b;">${escapeHtml(err.message || "Gagal memuat daftar pengguna.")}</div>`;
+      return;
+    }
 
     if (users.length === 0) {
       container.innerHTML = '<div style="padding:15px;text-align:center;">Tidak ada pengguna terdaftar.</div>';
@@ -168,21 +180,18 @@ window.approveReport = async function approveReport(id) {
     container.innerHTML = users
       .map((u) => {
         const isAdminRole = u.role === "admin";
+        const badge = `<span style="font-size:11px;padding:2px 8px;border-radius:10px;margin-left:6px;background:${isAdminRole ? '#e8f5e9' : '#f1f5f9'};color:${isAdminRole ? '#2e7d32' : '#475569'};font-weight:bold;">${escapeHtml((u.role || '').toUpperCase())}</span>`;
+        const email = u.email ? `<div style="font-size:11px;color:#888;">${escapeHtml(u.email)}</div>` : "";
+        const action = isAdminRole
+          ? `<button type="button" data-action-role data-user="${escapeHtml(u.id)}" data-role="user" style="background:#f5a623;color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">Demote ke User</button>`
+          : `<button type="button" data-action-role data-user="${escapeHtml(u.id)}" data-role="admin" style="background:#2e7d32;color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">Jadikan Admin</button>`;
+
         return `
           <div class="admin-card" style="display:flex;justify-content:space-between;align-items:center;">
             <div>
-              <strong>👤 ${u.username}</strong>
-              <span style="font-size:11px;padding:2px 8px;border-radius:10px;margin-left:6px;background:${isAdminRole ? '#e8f5e9' : '#f1f5f9'};color:${isAdminRole ? '#2e7d32' : '#475569'};font-weight:bold;">
-                ${u.role.toUpperCase()}
-              </span>
+              <strong>👤 ${escapeHtml(u.display_name || "Pengguna")}</strong>${badge}${email}
             </div>
-            <div>
-              ${
-                isAdminRole
-                  ? `<button onclick="toggleUserRole('${u.id}', 'user')" style="background:#f5a623;color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">Demote ke User</button>`
-                  : `<button onclick="toggleUserRole('${u.id}', 'admin')" style="background:#2e7d32;color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;">Jadikan Admin</button>`
-              }
-            </div>
+            <div>${action}</div>
           </div>
         `;
       })
@@ -191,20 +200,34 @@ window.approveReport = async function approveReport(id) {
 
   window.toggleUserRole = async function toggleUserRole(userId, newRole) {
     try {
-      const response = await fetch(`${USERS_ENDPOINT}?id=eq.${encodeURIComponent(userId)}`, {
-        method: "PATCH",
-        headers: supabaseHeaders(),
-        body: JSON.stringify({ role: newRole }),
-      });
-
-      if (!response.ok) throw new Error("Gagal mengubah peran pengguna");
+      const { error } = await window.sb.rpc("set_user_role", { target_user: userId, new_role: newRole });
+      if (error) throw new Error(error.message || "Gagal mengubah peran pengguna");
 
       if (window.showToast) window.showToast(`✅ Peran berhasil diubah menjadi ${newRole.toUpperCase()}`);
       loadUsersList();
     } catch (err) {
-      alert(err.message);
+      notifyError(err);
     }
   };
+
+  /* ---------- Delegasi klik (tanpa onclick inline) ---------- */
+  document.addEventListener("click", (event) => {
+    const approve = event.target.closest("[data-approve]");
+    if (approve) {
+      window.approveReport(approve.getAttribute("data-approve"));
+      return;
+    }
+    const reject = event.target.closest("[data-reject]");
+    if (reject) {
+      window.rejectReport(reject.getAttribute("data-reject"));
+      return;
+    }
+    const roleBtn = event.target.closest("[data-action-role]");
+    if (roleBtn) {
+      window.toggleUserRole(roleBtn.getAttribute("data-user"), roleBtn.getAttribute("data-role"));
+      return;
+    }
+  });
 
   /* ---------- Event Listeners ---------- */
   document.addEventListener("DOMContentLoaded", () => {
@@ -213,10 +236,13 @@ window.approveReport = async function approveReport(id) {
     const adminBtn = document.getElementById("adminPanelBtn");
     const adminModal = document.getElementById("adminModal");
     const adminCloseBtn = document.getElementById("adminModalClose");
+    const reportsTab = document.getElementById("tabPendingReports");
+    const usersTab = document.getElementById("tabManageUsers");
 
     if (adminBtn && adminModal) {
       adminBtn.addEventListener("click", () => {
         adminModal.classList.add("is-open");
+        adminModal.setAttribute("aria-hidden", "false");
         window.switchAdminTab("reports");
       });
     }
@@ -224,7 +250,28 @@ window.approveReport = async function approveReport(id) {
     if (adminCloseBtn && adminModal) {
       adminCloseBtn.addEventListener("click", () => {
         adminModal.classList.remove("is-open");
+        adminModal.setAttribute("aria-hidden", "true");
       });
     }
+
+    /* U5: modal admin bisa ditutup dengan klik latar dan Escape */
+    if (adminModal) {
+      adminModal.addEventListener("click", (event) => {
+        if (event.target === adminModal) {
+          adminModal.classList.remove("is-open");
+          adminModal.setAttribute("aria-hidden", "true");
+        }
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && adminModal.classList.contains("is-open")) {
+          adminModal.classList.remove("is-open");
+          adminModal.setAttribute("aria-hidden", "true");
+        }
+      });
+    }
+
+    if (reportsTab) reportsTab.addEventListener("click", () => window.switchAdminTab("reports"));
+    if (usersTab) usersTab.addEventListener("click", () => window.switchAdminTab("users"));
   });
 })();

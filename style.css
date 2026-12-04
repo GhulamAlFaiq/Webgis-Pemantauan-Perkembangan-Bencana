@@ -984,3 +984,60 @@ body {
   font-weight: 700;
   cursor: pointer;
 }
+
+/* =========================================================
+   Tahap 2 — penyesuaian kontrol peta dan layar kecil
+   ========================================================= */
+
+/* U2: kontrol zoom dipindah ke kanan bawah (lihat map.js), beri jarak tepi */
+.leaflet-bottom .leaflet-control-zoom {
+  margin-right: 14px;
+  margin-bottom: 14px;
+}
+
+/* Kontrol skala tetap di kiri bawah, tidak bertabrakan dengan zoom */
+.leaflet-bottom.leaflet-left .leaflet-control-scale {
+  margin-bottom: 14px;
+  margin-left: 14px;
+}
+
+/* U3: layar kecil — modal bisa discroll, panel moderasi tetap rapi */
+@media (max-width: 720px) {
+  .modal {
+    max-height: 92vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .modal__body {
+    padding: 16px 16px 20px;
+  }
+
+  .modal__header {
+    padding: 16px 16px 12px;
+  }
+
+  .modal__actions {
+    flex-direction: column-reverse;
+  }
+
+  .modal__actions .btn {
+    width: 100%;
+  }
+
+  .btn-admin-panel {
+    margin-right: 6px;
+    padding: 7px 9px;
+    font-size: 11px;
+  }
+
+  .leaflet-bottom .leaflet-control-zoom {
+    margin-right: 10px;
+    margin-bottom: 10px;
+  }
+
+  .leaflet-bottom.leaflet-left .leaflet-control-scale {
+    margin-left: 10px;
+    margin-bottom: 10px;
+  }
+}

@@ -3,15 +3,9 @@
    ========================================================= */
 
 (function () {
-  /* ---------- Supabase configuration ---------- */
-  const SUPABASE_URL = "https://vxynzouszcgnvrjyzivy.supabase.co";
-  const SUPABASE_KEY = "sb_publishable_EtvBeDvLiJmQt537qLQGOw_jv-xHiNA";
   const TABLE_NAME = "reports";
-  const REPORTS_ENDPOINT = `${SUPABASE_URL}/rest/v1/${TABLE_NAME}`;
-
   const PHOTO_BUCKET = "disaster-photos";
   const MAX_PHOTO_BYTES = 4 * 1024 * 1024; // 4 MB
-  const TTL_MS = 24 * 60 * 60 * 1000; // 24 jam
   const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
   const DISASTER_LABELS = {
@@ -27,17 +21,17 @@
   let isSelectingLocation = false;
 
   let cachedReports = [];
+  let visibleReports = [];
   let markersById = {};
 
-  function supabaseHeaders(extra) {
-    return Object.assign(
-      {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
-        "Content-Type": "application/json",
-      },
-      extra || {}
-    );
+  /* Escape untuk konteks teks DAN atribut (& < > " '). */
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function rowToReport(row) {
@@ -48,123 +42,13 @@
       disasterType: row.jenis,
       description: row.deskripsi,
       reporterName: row.nama,
-      createdAt: row.created_at || row.createdAt || null,
-      expiresAt: row.expires_at,
+      createdAt: row.created_at || null,
+      expiresAt: row.expires_at || null,
       status: row.status,
       photoUrl: row.photo_url || null,
+      isAnonymous: !!row.is_anonymous,
+      userId: row.user_id || null,
     };
-  }
-
-  function reportToPayload(report) {
-    return {
-      id: report.id,
-      nama: report.reporterName,
-      jenis: report.disasterType,
-      deskripsi: report.description,
-      lat: parseFloat(report.lat),
-      lng: parseFloat(report.lng),
-      expires_at: report.expiresAt,
-      status: report.status || "pending",
-      photo_url: report.photoUrl || null,
-    };
-  }
-
-  function buildPhotoFilename(reportId, file) {
-    const fromName = (file.name || "").split(".").pop().toLowerCase();
-    const fromMime = (file.type || "").split("/")[1] || "";
-    const rawExt = /^[a-z0-9]{2,5}$/.test(fromName) ? fromName : fromMime;
-    const ext = (rawExt || "jpg").replace(/[^a-z0-9]/g, "").slice(0, 5) || "jpg";
-    const rand = Math.random().toString(36).slice(2, 8);
-    return `${reportId}_${rand}.${ext}`;
-  }
-
-  async function uploadPhoto(file, reportId) {
-    const filename = buildPhotoFilename(reportId, file);
-    const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/${filename}`;
-    let response;
-
-    try {
-      response = await fetch(uploadUrl, {
-        method: "POST",
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`,
-          "Content-Type": file.type || "image/jpeg",
-        },
-        body: file,
-      });
-    } catch (networkError) {
-      throw new Error("Tidak dapat mengunggah foto. Periksa koneksi internet Anda.");
-    }
-
-    if (!response.ok) {
-  const errBody = await response.text().catch(() => "");
-  console.error("Upload foto gagal:", response.status, errBody);
-  throw new Error(`Gagal mengunggah foto (status ${response.status}).`);
-}
-
-    return `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/${filename}`;
-  }
-
-  function generateReportId() {
-    return `rep_${Date.now()}`;
-  }
-
-  async function fetchActiveReports() {
-    const response = await fetch(`${REPORTS_ENDPOINT}?status=eq.approved`, {
-      method: "GET",
-      headers: supabaseHeaders(),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Supabase GET merespons dengan status ${response.status}`);
-    }
-
-    const rows = await response.json();
-    const now = new Date();
-
-    return rows
-      .map(rowToReport)
-      .filter((report) => report.expiresAt && new Date(report.expiresAt) > now);
-  }
-
-  async function insertReport(report) {
-    const payload = reportToPayload(report);
-    let response;
-
-    try {
-      response = await fetch(REPORTS_ENDPOINT, {
-        method: "POST",
-        headers: supabaseHeaders({ Prefer: "return=minimal" }),
-        body: JSON.stringify(payload),
-      });
-    } catch (networkError) {
-      throw new Error("Tidak dapat terhubung ke server. Periksa koneksi internet Anda.");
-    }
-
-    if (!response.ok) {
-      throw new Error(`Gagal mengirim laporan ke server (status ${response.status}).`);
-    }
-
-    return report;
-  }
-
-  async function resolveReportOnSupabase(id) {
-    const response = await fetch(`${REPORTS_ENDPOINT}?id=eq.${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: supabaseHeaders(),
-      body: JSON.stringify({ status: "resolved" }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Supabase PATCH merespons dengan status ${response.status}`);
-    }
-  }
-
-  function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str == null ? "" : String(str);
-    return div.innerHTML;
   }
 
   function formatDateTime(isoString) {
@@ -214,26 +98,25 @@
     });
   }
 
-  /* ---------- Pop-up Laporan dengan Validasi Hak Akses ---------- */
   function buildReportPopup(report) {
     const label = DISASTER_LABELS[report.disasterType] || "Lainnya";
-    const reportId = String(report.id).replace(/'/g, "");
-    const photoHtml = report.photoUrl 
-      ? `<div style="margin-top:8px;margin-bottom:6px;"><img src="${escapeHtml(report.photoUrl)}" style="width:100%;max-height:140px;object-fit:cover;border-radius:8px;cursor:pointer;" onclick="window.open('${escapeHtml(report.photoUrl)}', '_blank')"></div>` 
-      : '';
+    const photoHtml = report.photoUrl
+      ? `<div style="margin-top:8px;margin-bottom:6px;">
+           <a href="${escapeHtml(report.photoUrl)}" target="_blank" rel="noopener noreferrer">
+             <img src="${escapeHtml(report.photoUrl)}" style="width:100%;max-height:140px;object-fit:cover;border-radius:8px;cursor:pointer;" alt="Foto laporan">
+           </a>
+         </div>`
+      : "";
 
-    // Cek User yang sedang login
     const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
-    const isAdmin = currentUser && currentUser.role === "admin";
-    const isOwner = currentUser && report.reporterName && 
-      (currentUser.username.trim().toLowerCase() === String(report.reporterName).trim().toLowerCase());
+    const isAdmin = !!(currentUser && currentUser.role === "admin");
+    const isOwner = !!(currentUser && report.userId && currentUser.id === report.userId);
 
-    // Tombol Hapus hanya muncul untuk Admin atau Pemilik Laporan
-    const deleteButtonHtml = (isAdmin || isOwner)
-      ? `<button type="button" onclick="resolveReport('${reportId}')" class="btn-delete-report">
-          ✅ Selesaikan / Hapus Laporan
+    const actionHtml = (isAdmin || isOwner)
+      ? `<button type="button" class="btn-delete-report" data-resolve-report="${escapeHtml(report.id)}">
+           ✅ Selesaikan / Hapus Laporan
          </button>`
-      : '';
+      : "";
 
     return `
       <div style="min-width:215px;font-family:inherit;">
@@ -248,13 +131,13 @@
           <i class="fa-regular fa-user"></i> ${escapeHtml(report.reporterName || "Anonim")}
         </div>
         <div style="font-size:11.5px;color:#5A6472;margin-bottom:6px;">
-          <i class="fa-regular fa-clock"></i> ${formatDateTime(report.createdAt)}
+          <i class="fa-regular fa-clock"></i> ${escapeHtml(formatDateTime(report.createdAt))}
         </div>
         <div style="margin-bottom:8px;">
           <span class="ttl-badge">⏳ ${escapeHtml(formatRemainingTime(report.expiresAt))}</span>
           <span class="source-badge user-report">👤 Sumber: Crowdsourcing Warga</span>
         </div>
-        ${deleteButtonHtml}
+        ${actionHtml}
       </div>
     `;
   }
@@ -277,6 +160,142 @@
       userReportsLayer.removeLayer(marker);
     }
     delete markersById[id];
+  }
+
+  /* U4: kompres foto di client sebelum upload (sisi terpanjang 1600px, JPEG 0.8). */
+  const PHOTO_MAX_EDGE_PX = 1600;
+  const PHOTO_JPEG_QUALITY = 0.8;
+
+  function loadImageElement(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Gagal membaca berkas gambar."));
+      };
+      img.src = url;
+    });
+  }
+
+  function canvasToBlob(canvas, type, quality) {
+    return new Promise((resolve) => {
+      if (!canvas.toBlob) {
+        resolve(null);
+        return;
+      }
+      canvas.toBlob((blob) => resolve(blob), type, quality);
+    });
+  }
+
+  async function compressPhoto(file) {
+    if (!file || !/^image\//.test(file.type || "")) return file;
+
+    try {
+      const img = await loadImageElement(file);
+      const longest = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
+      if (!longest) return file;
+
+      const scale = longest > PHOTO_MAX_EDGE_PX ? PHOTO_MAX_EDGE_PX / longest : 1;
+      const width = Math.max(1, Math.round((img.naturalWidth || longest) * scale));
+      const height = Math.max(1, Math.round((img.naturalHeight || longest) * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const blob = await canvasToBlob(canvas, "image/jpeg", PHOTO_JPEG_QUALITY);
+      if (!blob) return file;
+      if (blob.size >= file.size) return file; // jangan malah memperbesar
+
+      return new File([blob], "foto.jpg", { type: "image/jpeg" });
+    } catch (error) {
+      console.warn("Kompresi foto gagal, memakai berkas asli:", error);
+      return file;
+    }
+  }
+
+  async function uploadPhoto(file) {
+    const { data: sessionData } = await window.sb.auth.getSession();
+    const uid = sessionData && sessionData.session ? sessionData.session.user.id : null;
+    if (!uid) throw new Error("Sesi berakhir. Silakan login kembali.");
+
+    const fromMime = (file.type || "").split("/")[1] || "";
+    const ext = /^[a-z0-9]{2,5}$/i.test(fromMime) ? fromMime.toLowerCase() : "jpg";
+    const path = `${uid}/${crypto.randomUUID()}.${ext}`;
+
+    const { error } = await window.sb.storage
+      .from(PHOTO_BUCKET)
+      .upload(path, file, { contentType: file.type || "image/jpeg", upsert: false });
+
+    if (error) throw new Error((error && error.message) || "Gagal mengunggah foto.");
+
+    const { data } = window.sb.storage.from(PHOTO_BUCKET).getPublicUrl(path);
+    return data.publicUrl;
+  }
+
+  /* Hanya laporan approved yang belum kedaluwarsa, disaring di server. */
+  async function fetchActiveReports() {
+    const { data, error } = await window.sb
+      .from(TABLE_NAME)
+      .select("id, jenis, deskripsi, nama, lat, lng, created_at, expires_at, photo_url, status, is_anonymous, user_id")
+      .eq("status", "approved")
+      .gt("expires_at", new Date().toISOString())
+      .order("created_at", { ascending: false })
+      .limit(500);
+
+    if (error) throw new Error((error && error.message) || "Gagal memuat laporan.");
+
+    return (data || []).map(rowToReport);
+  }
+
+  async function insertReport(report) {
+    const { error } = await window.sb.from(TABLE_NAME).insert({
+      id: report.id,
+      jenis: report.disasterType,
+      deskripsi: report.description,
+      lat: report.lat,
+      lng: report.lng,
+      is_anonymous: !!report.isAnonymous,
+      photo_url: report.photoUrl || null,
+    });
+
+    if (error) throw new Error((error && error.message) || "Gagal mengirim laporan ke server.");
+
+    return report;
+  }
+
+  async function resolveReportOnSupabase(id) {
+    const { error } = await window.sb.rpc("resolve_report", { report_id: id });
+    if (error) throw new Error((error && error.message) || "Gagal menyelesaikan laporan.");
+  }
+
+  function showToast(message) {
+    const toast = document.getElementById("toast");
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.add("is-visible");
+    clearTimeout(showToast.timer);
+    showToast.timer = setTimeout(() => {
+      toast.classList.remove("is-visible");
+    }, 3500);
+  }
+
+  function safeUpdateDashboardStats() {
+    if (typeof window.updateDashboardStats !== "function") return;
+    try {
+      window.updateDashboardStats();
+    } catch (error) {
+      console.error("Gagal memperbarui statistik dashboard:", error);
+    }
   }
 
   function activateLocationSelectionMode(map) {
@@ -314,13 +333,6 @@
     latInput.value = latlng.lat.toFixed(6);
     lngInput.value = latlng.lng.toFixed(6);
 
-    // Otomatis isi Nama Pelapor jika user sedang login
-    const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
-    const nameInput = document.getElementById("reportName");
-    if (nameInput && currentUser) {
-      nameInput.value = currentUser.username;
-    }
-
     modal.classList.add("is-open");
     modal.setAttribute("aria-hidden", "false");
   }
@@ -334,86 +346,162 @@
     if (form) form.reset();
   }
 
-  let toastTimer = null;
-  function showToast(message) {
-    const toast = document.getElementById("toast");
-    if (!toast) return;
-    toast.textContent = message;
-    toast.classList.add("is-visible");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toast.classList.remove("is-visible");
-    }, 3500);
-  }
-
-  function safeUpdateDashboardStats() {
-    if (typeof window.updateDashboardStats !== "function") return;
-    try {
-      window.updateDashboardStats();
-    } catch (error) {
-      console.error("Gagal memperbarui statistik dashboard:", error);
-    }
-  }
-
   async function handleFormSubmit(event) {
-  event.preventDefault();
+    event.preventDefault();
 
-  const latEl = document.getElementById("reportLat");
-  const lngEl = document.getElementById("reportLng");
-  const typeEl = document.getElementById("reportType");
-  const descEl = document.getElementById("reportDescription");
-  const nameEl = document.getElementById("reportName");
-  const photoEl = document.getElementById("reportPhoto");
-
-  const lat = parseFloat(latEl ? latEl.value : NaN);
-  const lng = parseFloat(lngEl ? lngEl.value : NaN);
-
-  if (Number.isNaN(lat) || Number.isNaN(lng)) {
-    showToast("Lokasi belum valid. Silakan pilih titik pada peta terlebih dahulu.");
-    return;
-  }
-
-  const file = photoEl && photoEl.files ? photoEl.files[0] : null;
-  if (file && file.size > MAX_PHOTO_BYTES) {
-    showToast("Ukuran foto melebihi batas 4 MB!");
-    return;
-  }
-
-  const submitBtn = document.getElementById("reportSubmitBtn");
-  if (submitBtn) submitBtn.disabled = true;
-
-  try {
-    const reportId = generateReportId();
-
-    // Upload foto (jika ada) — gagal upload = laporan tidak dikirim, bukan diam-diam tanpa foto
-    let photoUrl = null;
-    if (file) {
-      photoUrl = await uploadPhoto(file, reportId);
+    const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
+    if (!currentUser) {
+      showToast("Silakan login terlebih dahulu untuk melapor.");
+      if (typeof window.openAuthModal === "function") window.openAuthModal();
+      return;
     }
 
-    const draftReport = {
-      id: reportId,
-      lat,
-      lng,
-      disasterType: typeEl ? typeEl.value : "other",
-      description: descEl ? descEl.value.trim() : "",
-      reporterName: nameEl ? nameEl.value.trim() || "Anonim" : "Anonim",
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + TTL_MS).toISOString(),
-      status: "pending",
-      photoUrl: photoUrl            // ✅ camelCase, sesuai reportToPayload
-    };
+    const latEl = document.getElementById("reportLat");
+    const lngEl = document.getElementById("reportLng");
+    const typeEl = document.getElementById("reportType");
+    const descEl = document.getElementById("reportDescription");
+    const photoEl = document.getElementById("reportPhoto");
+    const anonEl = document.getElementById("reportAnonymous");
 
-    await insertReport(draftReport);
-    closeReportModal();
-    showToast("✅ Laporan berhasil dikirim! Menunggu verifikasi admin.");
-  } catch (error) {
-    console.error("Gagal mengirim laporan:", error);
-    showToast(error.message || "Gagal mengirim laporan ke server.");
-  } finally {
-    if (submitBtn) submitBtn.disabled = false;
+    const lat = parseFloat(latEl ? latEl.value : NaN);
+    const lng = parseFloat(lngEl ? lngEl.value : NaN);
+
+    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+      showToast("Lokasi belum valid. Silakan pilih titik pada peta terlebih dahulu.");
+      return;
+    }
+
+    const rawFile = photoEl && photoEl.files ? photoEl.files[0] : null;
+    const file = rawFile ? await compressPhoto(rawFile) : null;
+    if (file && file.size > MAX_PHOTO_BYTES) {
+      showToast("Ukuran foto masih melebihi 4 MB setelah dikompres. Pilih foto lain.");
+      return;
+    }
+
+    const submitBtn = document.getElementById("reportSubmitBtn");
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      const reportId = crypto.randomUUID();
+
+      let photoUrl = null;
+      if (file) {
+        photoUrl = await uploadPhoto(file);
+      }
+
+      const draftReport = {
+        id: reportId,
+        lat,
+        lng,
+        disasterType: typeEl ? typeEl.value : "other",
+        description: descEl ? descEl.value.trim() : "",
+        isAnonymous: !!(anonEl && anonEl.checked),
+        createdAt: new Date().toISOString(),
+        photoUrl,
+      };
+
+      await insertReport(draftReport);
+      closeReportModal();
+      showToast("✅ Laporan berhasil dikirim! Menunggu verifikasi admin.");
+    } catch (error) {
+      console.error("Gagal mengirim laporan:", error);
+      showToast((error && error.message) || "Gagal mengirim laporan ke server.");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   }
-}
+
+  async function refreshReportsFromServer() {
+    try {
+      const reports = await fetchActiveReports();
+      cachedReports = reports;
+      applyReportFilter();
+
+      if (typeof window.invalidateShelterSignature === "function") window.invalidateShelterSignature();
+      if (typeof window.requestShelterRefresh === "function") window.requestShelterRefresh(mapRef);
+    } catch (error) {
+      console.error("Gagal memuat laporan warga dari Supabase:", error);
+    }
+  }
+
+  /* B3: laporan warga ikut filter layer, sama seperti sumber lain. */
+  function applyReportFilter() {
+    if (!userReportsLayer) return;
+
+    userReportsLayer.clearLayers();
+    markersById = {};
+
+    visibleReports = cachedReports.filter((report) => {
+      if (typeof window.isDisasterTypeVisible === "function") {
+        return window.isDisasterTypeVisible(report.disasterType);
+      }
+      return true;
+    });
+
+    visibleReports.forEach(renderReportMarker);
+    safeUpdateDashboardStats();
+  }
+
+  window.applyReportFilter = applyReportFilter;
+
+  /* ---------- Menyelesaikan laporan (RPC, hak diperiksa server) ---------- */
+  window.resolveReport = async function resolveReport(id) {
+    if (id == null) return;
+
+    const targetReport = cachedReports.find((r) => String(r.id) === String(id));
+    const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
+    const isAdmin = !!(currentUser && currentUser.role === "admin");
+    const isOwner = !!(currentUser && targetReport && currentUser.id === targetReport.userId);
+
+    if (!isAdmin && !isOwner) {
+      showToast("⛔ Anda tidak memiliki izin untuk menyelesaikan laporan ini.");
+      return;
+    }
+
+    if (typeof window.confirm === "function") {
+      if (!window.confirm("Tandai laporan ini sebagai selesai dan hapus dari peta?")) return;
+    }
+
+    const resolvedId = targetReport ? targetReport.id : id;
+    try {
+      await resolveReportOnSupabase(resolvedId);
+      removeReportMarker(resolvedId);
+      cachedReports = cachedReports.filter((r) => String(r.id) !== String(resolvedId));
+      visibleReports = visibleReports.filter((r) => String(r.id) !== String(resolvedId));
+
+      /* B5: himpunan titik berubah -> jadwalkan satu kali muat ulang faskes */
+      if (typeof window.invalidateShelterSignature === "function") window.invalidateShelterSignature();
+      if (typeof window.requestShelterRefresh === "function") window.requestShelterRefresh(mapRef, { force: true });
+
+      showToast("Laporan ditandai selesai dan dihapus dari peta.");
+    } catch (error) {
+      showToast((error && error.message) || "Gagal menyelesaikan laporan.");
+    } finally {
+      safeUpdateDashboardStats();
+    }
+  };
+
+  window.initReportFeature = async function initReportFeature(map) {
+    mapRef = map;
+    window.mapRef = map;
+    userReportsLayer = L.layerGroup().addTo(map);
+
+    const reportBtn = document.getElementById("reportBtn");
+    if (reportBtn) {
+      reportBtn.addEventListener("click", () => {
+        const user = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
+        if (!user) {
+          showToast("Silakan login terlebih dahulu untuk melapor.");
+          if (typeof window.openAuthModal === "function") window.openAuthModal();
+          return;
+        }
+        activateLocationSelectionMode(mapRef);
+      });
+    }
+
+    await refreshReportsFromServer();
+    setInterval(refreshReportsFromServer, REFRESH_INTERVAL_MS);
+  };
 
   document.addEventListener("DOMContentLoaded", () => {
     const form = document.getElementById("reportForm");
@@ -443,76 +531,15 @@
     });
   });
 
-  /* report.js — Perbaikan pada fungsi refreshReportsFromServer */
-async function refreshReportsFromServer() {
-  try {
-    const reports = await fetchActiveReports();
-    cachedReports = reports;
+  /* Delegasi klik tombol "Selesaikan" (popup Leaflet, tanpa onclick inline). */
+  document.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-resolve-report]");
+    if (btn) window.resolveReport(btn.getAttribute("data-resolve-report"));
+  });
 
-    if (userReportsLayer) userReportsLayer.clearLayers();
-    markersById = {};
-    reports.forEach(renderReportMarker);
-
-    safeUpdateDashboardStats();
-
-    // OTOMATIS LOAD FASKES SAAT DATA LAPORAN SUPABASE SELESAI DITERIMA
-    const shelterCheckbox = document.getElementById("chk-shelter");
-    if (shelterCheckbox && shelterCheckbox.checked && typeof window.loadShelterData === "function" && mapRef) {
-      window.loadShelterData(mapRef);
-    }
-  } catch (error) {
-    console.error("Gagal memuat laporan warga dari Supabase:", error);
-  }
-}
-
-  /* ---------- Eksekusi Penghapusan Laporan (dengan Proteksi ganda) ---------- */
-  window.resolveReport = async function resolveReport(id) {
-    if (id == null) return;
-
-    const targetReport = cachedReports.find((r) => String(r.id) === String(id));
-    const currentUser = typeof window.getCurrentUser === "function" ? window.getCurrentUser() : null;
-    const isAdmin = currentUser && currentUser.role === "admin";
-    const isOwner = currentUser && targetReport && targetReport.reporterName && 
-      (currentUser.username.trim().toLowerCase() === String(targetReport.reporterName).trim().toLowerCase());
-
-    // Blokir jika bukan Admin dan bukan Pemilik Laporan
-    if (!isAdmin && !isOwner) {
-      showToast("⛔ Anda tidak memiliki izin untuk menghapus laporan ini.");
-      return;
-    }
-
-    if (typeof window.confirm === "function") {
-      if (!window.confirm("Tandai laporan ini sebagai selesai dan hapus dari peta?")) return;
-    }
-
-    try {
-      await resolveReportOnSupabase(id);
-      removeReportMarker(id);
-      cachedReports = cachedReports.filter((report) => String(report.id) !== String(id));
-      showToast("Laporan ditandai selesai dan dihapus dari peta.");
-    } catch (error) {
-      showToast("Gagal menghapus laporan. Coba lagi.");
-    } finally {
-      safeUpdateDashboardStats();
-    }
-  };
-
-  window.initReportFeature = async function initReportFeature(map) {
-    mapRef = map;
-    window.mapRef = map;
-    userReportsLayer = L.layerGroup().addTo(map);
-
-    const reportBtn = document.getElementById("reportBtn");
-    if (reportBtn) {
-      reportBtn.addEventListener("click", () => activateLocationSelectionMode(mapRef));
-    }
-
-    await refreshReportsFromServer();
-    setInterval(refreshReportsFromServer, REFRESH_INTERVAL_MS);
-  };
-
+  /* ---------- Public API (kontrak) ---------- */
   window.refreshReportsFromServer = refreshReportsFromServer;
-  window.getUserReports = function getUserReports() { return cachedReports.slice(); };
+  window.getUserReports = function getUserReports() { return visibleReports.slice(); };
   window.showToast = showToast;
   window.isReportLocationSelectionActive = function isReportLocationSelectionActive() { return isSelectingLocation; };
 })();
