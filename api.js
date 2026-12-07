@@ -1,6 +1,6 @@
 /* =========================================================
-   WebGIS Pemantauan Bencana Jawa Tengah — Multi-API Data Layer
-   Sources: PetaBencana.id (admin=ID-JT) + BMKG TEWS (nasional) + Overpass API (OSM)
+   WebGIS Pemantauan Perkembangan Bencana — Multi-API Data Layer
+   Sources: PetaBencana.id (nasional) + BMKG TEWS + Overpass API (OSM)
 
    Fungsi publik (tidak berubah):
      window.loadPetaBencanaData(map)
@@ -39,7 +39,8 @@
   }
   window.__webgisApiLoaded = true;
 
-  const API_URL = "https://data.petabencana.id/reports?admin=ID-JT&geoformat=geojson";
+  /* Tanpa parameter admin: PetaBencana mengembalikan laporan seluruh Indonesia. */
+  const API_URL = "https://data.petabencana.id/reports?geoformat=geojson";
   const BMKG_FELT_QUAKE_URL = "https://data.bmkg.go.id/DataMKG/TEWS/gempadirasakan.json";
 
   /* ---------- Network & Cache Config ---------- */

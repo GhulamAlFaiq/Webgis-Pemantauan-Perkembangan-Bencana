@@ -1,19 +1,18 @@
 /* =========================================================
-   WebGIS Pemantauan Bencana Jawa Tengah — Dashboard Stats & Export
+   WebGIS Pemantauan Perkembangan Bencana — Dashboard Stats & Export
    Reads from window.getPetaBencanaReports() (api.js) and
    window.getUserReports() (report.js); writes nothing back to them.
    ========================================================= */
 
 (function () {
-  // Approximate bounding box for Jawa Tengah: [west, south, east, north].
-  // This is a bbox, not the exact province polygon — good enough for a
-  // "does this point fall roughly inside our province" spatial filter.
-  // Swap in a real Jawa Tengah GeoJSON polygon here for precise results.
-  const JAVA_TENGAH_BBOX = [108.55, -8.3, 111.75, -5.4];
-  const BBOX_WEST = JAVA_TENGAH_BBOX[0];
-  const BBOX_SOUTH = JAVA_TENGAH_BBOX[1];
-  const BBOX_EAST = JAVA_TENGAH_BBOX[2];
-  const BBOX_NORTH = JAVA_TENGAH_BBOX[3];
+  // Bounding box Indonesia: [west, south, east, north].
+  // Dipakai hanya untuk membuang koordinat yang jelas di luar wilayah,
+  // bukan untuk membatasi cakupan — aplikasi ini mencakup seluruh Indonesia.
+  const INDONESIA_BBOX = [95.0, -11.0, 141.0, 6.0];
+  const BBOX_WEST = INDONESIA_BBOX[0];
+  const BBOX_SOUTH = INDONESIA_BBOX[1];
+  const BBOX_EAST = INDONESIA_BBOX[2];
+  const BBOX_NORTH = INDONESIA_BBOX[3];
 
   const DISASTER_LABELS = {
     flood: "Banjir",
@@ -27,7 +26,7 @@
   };
 
   /* ---------- Spatial helper (tanpa Turf.js) ---------- */
-  function isInsideCentralJava(lat, lng) {
+  function isInsideIndonesia(lat, lng) {
     if (typeof lat !== "number" || typeof lng !== "number" || Number.isNaN(lat) || Number.isNaN(lng)) {
       return false;
     }
@@ -105,16 +104,17 @@
   /* ---------- Public entry point: refresh all sidebar stat cards ---------- */
   window.updateDashboardStats = function updateDashboardStats() {
     // B3/B6: titik yang dihitung sudah lolos filter layer di sumbernya,
-    // lalu disaring lagi dengan bbox Jawa Tengah. Laporan warga memakai
-    // penyaringan yang sama supaya angkanya konsisten.
+    // lalu disaring lagi dengan bbox Indonesia untuk membuang koordinat
+    // yang jelas di luar wilayah. Laporan warga memakai penyaringan yang
+    // sama supaya angkanya konsisten.
     const allPoints = collectAllPoints();
-    const activePoints = allPoints.filter((point) => isInsideCentralJava(point.lat, point.lng));
+    const activePoints = allPoints.filter((point) => isInsideIndonesia(point.lat, point.lng));
 
     const userReportsCount =
       typeof window.getUserReports === "function"
         ? window
             .getUserReports()
-            .filter((report) => isInsideCentralJava(report.lat, report.lng)).length
+            .filter((report) => isInsideIndonesia(report.lat, report.lng)).length
         : 0;
 
     setText("statTotalActive", activePoints.length);
@@ -162,7 +162,7 @@
 
     const link = document.createElement("a");
     link.href = url;
-    link.download = "laporan_bencana_jateng.geojson";
+    link.download = "laporan_bencana_indonesia.geojson";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

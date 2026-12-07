@@ -1,8 +1,8 @@
-# WebGIS Pemantauan Bencana Jawa Tengah
+# WebGIS Pemantauan Perkembangan Bencana
 
-Aplikasi WebGIS statis untuk memantau kejadian bencana di Jawa Tengah: titik bencana dari
-PetaBencana.id, gempa dirasakan dari BMKG, fasilitas kesehatan terdekat dari OpenStreetMap,
-serta laporan warga yang dimoderasi admin.
+Aplikasi WebGIS statis untuk memantau perkembangan kejadian bencana di Indonesia: titik bencana dari
+PetaBencana.id, gempa dirasakan dari BMKG, fasilitas kesehatan terdekat dari OpenStreetMap, serta
+laporan warga yang dimoderasi admin.
 
 Tanpa build tool dan tanpa npm. Semua berjalan dari berkas statis + Supabase sebagai backend.
 
@@ -11,7 +11,7 @@ Tanpa build tool dan tanpa npm. Semua berjalan dari berkas statis + Supabase seb
 - **Peta interaktif** (Leaflet 1.9.4) dengan basemap Esri World Street Map dan pengelompokan marker.
 - **Layer bencana**: banjir, angin kencang, longsor, gempa PetaBencana, dan jenis lainnya.
   Jenis tanpa checkbox sendiri (kebakaran, kabut asap, gunung berapi) dikendalikan checkbox **Jenis Lainnya**.
-- **Gempa dirasakan BMKG** — cakupan nasional, diberi label demikian.
+- **Gempa dirasakan BMKG** dari data TEWS.
 - **Faskes Terdekat** — rumah sakit/klinik dari OSM (Overpass API) di sekitar titik bencana,
   dengan buffer bertahap 5/8/10/15 km. Ini **bukan** titik evakuasi resmi.
 - **Laporan warga** dengan foto, opsi kirim sebagai anonim, dan moderasi admin (setujui/tolak).
@@ -24,11 +24,11 @@ Tanpa build tool dan tanpa npm. Semua berjalan dari berkas statis + Supabase seb
 
 | Data | Sumber | Cakupan |
 | --- | --- | --- |
-| Bencana (banjir, angin, longsor, gempa) | `data.petabencana.id` (`admin=ID-JT`) | Jawa Tengah |
-| Gempa dirasakan | `data.bmkg.go.id` (TEWS) | Nasional |
+| Bencana (banjir, angin, longsor, gempa) | `data.petabencana.id` | Indonesia |
+| Gempa dirasakan | `data.bmkg.go.id` (TEWS) | Indonesia |
 | Fasilitas kesehatan | Overpass API (OpenStreetMap) | Sekitar titik bencana |
 | Cuaca klik peta | `api.open-meteo.com` | Titik yang diklik |
-| Laporan warga | Supabase (Postgres) | Jawa Tengah |
+| Laporan warga | Supabase (Postgres) | Indonesia |
 | Basemap | Esri World Street Map | Global |
 
 ## Setup Supabase
@@ -67,6 +67,21 @@ GitHub Pages, Netlify, Vercel, atau hosting statis lain. Setelah domain final di
 - tambahkan domain itu ke **Site URL** dan **Redirect URLs** di Supabase, dan
 - tambahkan origin-nya ke **Authorized JavaScript origins** di Google Cloud Console.
 
+## Struktur berkas
+
+| Berkas | Isi |
+| --- | --- |
+| `index.html` | Kerangka halaman: bilah judul, peta, panel kontrol, dan semua modal |
+| `style.css` | Tampilan: warna, tata letak, tombol, dan penyesuaian layar kecil |
+| `config.js` | Satu client Supabase (`window.sb`) |
+| `map.js` | Peta, filter layer terpadu, pembaruan berkala, kontrol lokasi |
+| `api.js` | Pengambilan data PetaBencana, BMKG, Overpass, dan pencarian faskes |
+| `report.js` | Pelaporan warga: formulir, kompresi foto, unggah, penyelesaian laporan |
+| `auth.js` | Login Google, pembacaan peran, dan tampilan akun |
+| `admin.js` | Panel moderasi dan pengelolaan peran pengguna |
+| `stats.js` | Statistik ringkas dan ekspor GeoJSON |
+| `supabase/migration.sql` | Struktur basis data, RLS, fungsi, dan trigger |
+
 ## Keamanan
 
 - Hak akses ditegakkan **Row Level Security** di Supabase, bukan di client.
@@ -78,9 +93,11 @@ GitHub Pages, Netlify, Vercel, atau hosting statis lain. Setelah domain final di
 
 ## Batasan
 
-- Cakupan wilayah Jawa Tengah memakai **bbox**, bukan poligon provinsi, sehingga titik di
-  perbatasan bisa ikut atau terlewat.
-- Data gempa BMKG bersifat nasional, tidak disaring ke Jawa Tengah.
+- Cakupan wilayah memakai **bbox Indonesia** hanya untuk membuang koordinat yang jelas di luar
+  wilayah; tidak ada penyaringan per provinsi.
+- Data PetaBencana mencakup seluruh Indonesia, sehingga pada tingkat perbesaran rendah marker
+  bisa sangat padat. Gunakan filter layer atau perbesar peta.
+- Data gempa BMKG mengikuti daftar gempa dirasakan yang dipublikasikan TEWS.
 - Faskes berasal dari OpenStreetMap dan bisa tidak lengkap atau usang; bukan titik evakuasi resmi.
 - PetaBencana dan Overpass adalah layanan publik yang bisa lambat atau membatasi permintaan.
   Data terakhir disimpan di `localStorage` dan dipakai saat jaringan gagal.
